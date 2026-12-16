@@ -76,9 +76,10 @@ your configuration, logs, and run history**, and restarts the service.
    runs, recent failures) and one card per job with Run / Test / Edit / Logs buttons.
 
 The service creates a default configuration and email template on first start — you don't need
-to hand-create anything. The in-app **user guide** (**F1**, or Help → Help guide) walks through
-everything below for everyday users, with a section list and search; **F1** in a dialog opens it
-at the part for the current tab. Its source is
+to hand-create anything. The in-app **user guide** (the **Guide** button on the dashboard, **F1**,
+or Help → Help guide) walks through everything below for everyday users, with a section list and
+search; **? Help for this tab** in the job editor and Settings (or **F1** in a dialog) opens it at
+the part for the current tab. Its source is
 [`src/reportflow/ui/help/user_guide.md`](src/reportflow/ui/help/user_guide.md), so it also reads
 well on GitHub. Every field has a tooltip.
 
@@ -129,11 +130,13 @@ Click **+ New Job**. The editor is organized in sections:
   the file** stays in its place marked *⚠ not in the file any more*, and the job can't be saved
   until it is unticked or the file replaced (it used to fail every run). A missing or unreadable
   file never blocks Save. (Sheets are stored by *name*, so reordering sheets is safe.)
-- **Sheets** — one row per sheet: **Include** (refresh, check and freeze it), **PDF** (also
-  export it as its own PDF) and **Hidden** (keep it in the Excel file but hidden — recipients
-  can unhide it; it can still get a PDF). At least one included sheet must stay visible. Click
-  a column title to tick the whole column.
-- **Sheets not included** — *Remove them from the file* / *Keep them, hidden* (very-hidden,
+- **Sheets** — one row per sheet: **Use in report** (refresh, check and freeze it, and keep it
+  in the full copy), **Email as Excel** (in the emailed Excel file), **Email as PDF** (also
+  exported as its own PDF) and **Hide in Excel** (in the emailed Excel file but hidden —
+  recipients can unhide it; it can still get a PDF). A line under the table explains the two
+  kinds with an example. At least one emailed Excel sheet must stay visible. Click a column
+  title to tick the whole column. (Before 0.17: *Include*, *Excel*, *PDF*, *Hidden*.)
+- **Sheets not used** — *Remove them from the file* / *Keep them, hidden* (very-hidden,
   references stay intact) / *Keep them, visible*.
 
 **Output**
@@ -142,7 +145,9 @@ Click **+ New Job**. The editor is organized in sections:
 - **Filename** — optional stem; empty means `{job}_{datetime}` (e.g. `Sales_20261007_061500`),
   so a job that runs twice in one day never overwrites its earlier report. Placeholders
   (**{ } Insert placeholder** beside the field lists them with examples):
-  `{job}`, `{date}`, `{time}`, `{datetime}`, `{run_id}`, `{workbook}`. With several workbooks
+  `{job}`, `{date}`, `{time}`, `{datetime}`, `{run_id}`, `{workbook}`, and every date
+  placeholder of the email (`{month-1}`, `{date:dd.mm.yyyy}` — see the template section below;
+  characters Windows forbids become `-`). With several workbooks
   `_{workbook}` is added automatically. Each run writes `<name>.xlsx` per workbook plus one
   `<name>_<sheet>.pdf` per sheet with PDF ticked.
 - **Each run creates** — a card listing every file a run makes with its real name: where it is
@@ -173,8 +178,11 @@ outlined in red with the reason and Save waits — nothing is merged away silent
 also never starts a job twice in the same minute (e.g. weekly Monday + monthly day 1 on a Monday
 the 1st).
 
-**Email** — subject (placeholders work here too, e.g. `Daily report — {{ today }}`; **{ }
-Insert placeholder** beside it), recipients, and the template editor (next section).
+**Email** — top to bottom: **Stage**, **Subject** (placeholders work here too, e.g.
+`Daily report — {date}`; **{ } Insert placeholder** beside it; a mistyped one such as `{dat}` is
+pointed out under the field), the **Email content** card (template in use, **Edit email
+template…**, next section), then the Production and Test recipients. *Cc* and *Bcc* stay folded
+behind **+ Cc** / **+ Bcc** until wanted (or when they already have someone).
 
 **Advanced** — **Time limit** (minutes; the run is stopped and marked *Timed out* after
 this — raise it for big PI reports that need 20+ minutes), **Wait for add-in data** (keep
@@ -246,12 +254,19 @@ default.
 - **Placeholders** — **{ } Insert placeholder** (in the template editor, beside the Subject and
   beside the output file name) opens a searchable popover with an example of each; double-click,
   Enter or **Insert** puts one at the cursor and it stays open for the next — Esc or a click
-  elsewhere closes it. Dates
-  (`{{ today }}`, `{{ yesterday }}`, `{{ now }}`, `{{ weekday }}`,
-  `{{ month }}`, `{{ previous_month }}`, `{{ week_number }}`, or any format via
-  `{{ run_date.strftime('%d/%m/%Y') }}`), run facts (job, status, stage, timings, warnings) and
-  files (attachments, workbooks, sheets). They work in the **Subject** too. **Help → Email
-  placeholders** has the full table and recipes.
+  elsewhere closes it. **One syntax everywhere (0.17)** — file name, subject and body:
+  `{name}`, another day as `{name-N}` / `{name+N}` in the placeholder's own unit (`{date-1}`
+  yesterday, `{month-1}` last month, `{week_start-1}`), and a format after a colon using Excel's
+  TEXT() codes (`{date:dd.mm.yyyy}`, `{month-1:mmmm yyyy}`, `{fy:"FY "yyyy-yy}`). Nobody has to
+  remember the codes: **Format…** next to a date in the popover picks the day, then a ready
+  format or **Build your own** (order, separator, month as 12/Dec/December, year, weekday) with
+  a live preview; with the cursor on an existing placeholder it changes that one. Dates: `date`,
+  `time`, `datetime`, `yesterday`, `weekday`, `week`, `week_start`/`week_end`, `month`,
+  `month_start`/`month_end`, `quarter`, `year`, `fy`; plus run facts (job, status, stage,
+  timings, warnings) and files (attachments, workbooks, sheets). The double-brace placeholders
+  of earlier versions (`{{ today }}`, `{{ run_date.strftime('%d/%m/%Y') }}`, Jinja `{% if %}`)
+  still work and give the same text. All of it comes from one registry,
+  `core/placeholders.py`. **Help → Placeholders and date formats** has the tables and recipes.
 - **Load from file…** — use an `.html` file made elsewhere. By default a copy is saved with the
   job; tick **Keep linked to this file** to have every run re-read it (the service must be able
   to read it — the editor checks; if it later goes missing, the email uses the default template
@@ -300,11 +315,23 @@ Everything occasional lives behind the card's **⋯** menu (so daily actions sta
 
 ### Logs & diagnostics
 
-- **Logs** on a job card — that job's run history: status, timings, output paths, error
-  summary, and the worker log tail. It refreshes live while a run is in progress, shows its
-  current step, and has **Stop run**; a stopped, timed-out or interrupted run keeps its last step.
-- **Logs → Application logs** — the full rolling logs of the Service, Worker, and UI, with a
-  one-click Service/Worker/UI switcher and per-token colour (timestamp, level, message).
+- **Logs** on a job card — that job's run history, in plain words (0.17): the run list
+  (*Today, 10:39 · Failed · scheduled · 29 s*), then **what happened and what to do** (known
+  errors — Excel's DCOM identity, PI DataLink, #NAME?, a locked file, a missing sheet, a time
+  limit… — are said plainly, with a Learn more link into the guide; `core/explain.py` is the
+  catalogue), **things to check**, the **steps** with ✓ ⚠ ✗ ■ and durations (per-sheet steps
+  folded), and **files and email**. **▸ Technical log (for support)** unfolds the run id, the
+  exact error and warnings, and the full colour-coded worker log with level filter and search —
+  nothing is left out. It refreshes live while a run is in progress and has **Stop run**. A
+  failed job's card says why in one line.
+- **Logs → Application logs (technical)** — the full rolling logs of the Service, Worker, and
+  UI, with a one-click Service/Worker/UI switcher and per-token colour (timestamp, level,
+  message).
+- **Failure alerts** (0.17, on by default; Settings → Email) — when a **scheduled** run fails,
+  times out, crashes or is cut off by a restart, the job's **Test** recipients get
+  *[REPORT FAILED] job — date time* with what happened and what to do; the next scheduled run
+  that works sends *[WORKING AGAIN]* once. Production recipients never get these; runs started
+  by hand send none; the same problem isn't repeated within a day (`core/email/alerts.py`).
 - **Logs → Send logs to support** / **Export logs to zip** — bundle the logs + sanitized
   settings (never passwords); you can type a short **problem description** that rides along in
   the bundle (and the email) so the developer knows what to look for.
@@ -400,8 +427,8 @@ Location); reports still generate because the service opens files via automation
 — use it to confirm PI data before relying on scheduled delivery.
 
 **Email failures no longer pass silently:** when a run builds but the email cannot be sent,
-the run history shows a warning banner for that run, the card shows a red **Email failed** tag, and the run history's
-**email:** line gives the reason. When SMTP is down and you need to hand logs to support,
+the run history says so in red with the reason in plain words, and the card shows a red
+**Email failed** tag. When SMTP is down and you need to hand logs to support,
 use **File → Export logs to zip…** to save the diagnostic bundle locally.
 
 ### Where data lives
@@ -643,6 +670,8 @@ api_port = 8787
 max_global_concurrency = 4
 default_timeout_seconds = 900
 log_retention_days = 30
+auto_fix_pi_datalink = false  # 0.17: Fix PI DataLink before each run (Settings → Service account)
+failure_alerts = true         # 0.17: email a job's Test recipients when a scheduled run fails
 
 [smtp]
 host = "smtp.corp.example.com"
@@ -679,7 +708,7 @@ schedule_crons = ["0 6 * * *", "0 10 * * SUN"]   # one trigger per entry (daily 
 timeout_seconds = 2700                    # the editor shows minutes
 post_refresh_wait_seconds = 120
 concurrency_group = "reports"
-subject = "Daily Sales — {{ today }}"     # placeholders work in the subject
+subject = "Daily Sales — {date:dd.mm.yyyy}"   # placeholders work in the subject
 stage = "live"                            # "testing" (default) emails testers; "live" = Production
 
   [[job.workbooks]]                       # one or more; all go out in one email
@@ -720,7 +749,7 @@ Bound to `127.0.0.1` only.
 | `PUT /settings` | Update app/smtp/ui/email/test sections (jobs untouched). |
 | `GET/POST/DELETE /system/smtp-password` | Status / store / clear the DPAPI SMTP password. |
 | `GET /system/logs?process=&tail=` | Tail the Service/Worker/UI rolling log. |
-| `GET /jobs` · `GET/POST/PUT/DELETE /jobs/{name}` | Job CRUD (a PUT with a new name renames the job; history + template follow). |
+| `GET /jobs` · `GET/POST/PUT/DELETE /jobs/{name}` | Job CRUD (a PUT with a new name renames the job; history + template follow). `GET /jobs` carries `last_headline` / `last_todo`: the last run in plain words. |
 | `POST /jobs/{name}/run` · `POST /jobs/{name}/dry-run` | Run per the job's stage / build only (409 while the job is already waiting or running). |
 | `POST /runs/{id}/stop` | Stop a run (`{"by": "DOMAIN\user"}`): 202 accepted, 409 finishing, 404 unknown, 200 an orphaned "running" row marked stopped. |
 | `POST /jobs/{name}/stage` | Promote to production (`live`) / demote to testing. |
@@ -728,7 +757,7 @@ Bound to `127.0.0.1` only.
 | `GET/POST /system/pi-trust` | PI DataLink for the service account: trusted / switched off by Excel (Disabled Items) — and Fix PI DataLink (trust it and switch it back on). |
 | `POST /system/purge-logs` | Delete old (or all) run folders, logs, bundles. |
 | `GET/PUT /jobs/{name}/email-template` | Read / write the job's per-job email template. |
-| `GET /runs` · `GET /runs/{id}` · `GET /runs/{id}/log` | Run history and logs (`live`: phase, waiting_for, step, stop_requested_by). |
+| `GET /runs` · `GET /runs/{id}` · `GET /runs/{id}/log` | Run history and logs (`steps`: what the run did, with state and times; `live`: phase, waiting_for, step, steps, stop_requested_by). |
 | `POST /workbook/sheets` | Read sheet names (openpyxl, no COM); 404 when the service can't find the file. |
 | `POST /email/preview` | Render the email template with sample data. |
 | `POST /email/template-check` | Can the service read + render a template file (for linked templates)? |

@@ -66,8 +66,8 @@ KEPT_FACTS = [
     "Keep linked to this file",
     "the email is still sent with the default template",
     "Dates are the date the run",
-    "an unknown name comes out empty",
-    "%H:%M",
+    "stays as written, and the field says so",  # 0.17: was "comes out empty"
+    "Build your own",  # 0.17: dates are formatted in the picker, not with strftime codes
     "Build only",
     "next: tomorrow",
     "last: success 2h ago",
