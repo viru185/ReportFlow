@@ -465,12 +465,18 @@ def _get(run: Mapping[str, Any] | Any, key: str, default: Any = None) -> Any:
     return value.value if hasattr(value, "value") and key in ("status", "trigger") else value
 
 
+# Steps the service adds after the run is over (core/email/alerts.py) — never "where it
+# stopped".
+ALERT_STEP = "Emailing a failure alert"
+RECOVERY_STEP = "Emailing “working again”"
+
+
 def last_step(run: Mapping[str, Any] | Any) -> str | None:
-    steps = _get(run, "steps") or []
-    if not steps:
-        return None
-    last = steps[-1]
-    return str(last.get("text") if isinstance(last, Mapping) else last.text)
+    for step in reversed(_get(run, "steps") or []):
+        text = str(step.get("text") if isinstance(step, Mapping) else step.text)
+        if not text.startswith((ALERT_STEP, RECOVERY_STEP)):
+            return text
+    return None
 
 
 def run(run: Mapping[str, Any] | Any) -> Plain:

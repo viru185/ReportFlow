@@ -35,6 +35,7 @@ ANCHORS = [
     "excelidentity",
     "dryrun",
     "emailalerts",
+    "failurealerts",
     "exportlogs",
 ]
 

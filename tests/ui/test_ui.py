@@ -2356,3 +2356,27 @@ def test_the_run_history_can_stop_a_live_run(qtbot, monkeypatch):
     )
     dlg.stop_button.click()
     assert api.stopped == ["r9"]
+
+
+def test_settings_failure_alerts_are_on_by_default_and_saved_with_the_app_settings(qtbot):
+    """0.17: one switch; who gets the alerts is each job's Test recipients."""
+    from reportflow.ui.windows.settings_dialog import SettingsDialog
+
+    dlg = SettingsDialog(FakeApi())
+    qtbot.addWidget(dlg)
+    assert dlg.failure_alerts.isChecked()
+    assert "Test recipients" in dlg.failure_alerts.text()
+    assert "never" in dlg.failure_alerts.toolTip()
+    assert dlg._sections()["app"]["failure_alerts"] is True
+    dlg.failure_alerts.setChecked(False)
+    assert dlg._sections()["app"]["failure_alerts"] is False
+
+    class Off(FakeApi):
+        def get_config(self):
+            cfg = super().get_config()
+            cfg["app"]["failure_alerts"] = False
+            return cfg
+
+    again = SettingsDialog(Off())
+    qtbot.addWidget(again)
+    assert not again.failure_alerts.isChecked()
