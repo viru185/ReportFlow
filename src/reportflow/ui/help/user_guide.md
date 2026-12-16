@@ -426,7 +426,8 @@ is not a failure. Stopping a run that is still waiting simply takes it out of th
 - **Freeze formulas** (Output tab) — turns formulas into plain values on the included sheets of the
   *output copy*, so recipients see numbers even without your data connections.
 - **Fail if a sheet comes out empty** (on by default) — a run whose included sheet has no data
-  fails loudly instead of emailing a blank report.
+  fails loudly instead of emailing a blank report. Charts and pictures count as content, so a
+  sheet of charts only is not "empty"; a sheet with only a button still is.
 - **Fail if a sheet has error cells (strict)** (off by default) — normally a report with Excel
   errors (`#REF!`, `#N/A`, …) is still **delivered**, and the errors are listed as a *warning* on the
   run. Tick this only if any error cell should fail the run instead.

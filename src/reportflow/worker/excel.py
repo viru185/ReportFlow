@@ -118,6 +118,28 @@ def _has_any_value(values: object) -> bool:
     return True  # numbers, datetimes, bools — real data
 
 
+# Office MsoShapeType values that are report content: a chart, a group (which can hold
+# charts), a picture (linked or not), an SVG graphic. Buttons, form controls, comments and
+# lines are not — a sheet with only a "Refresh" button and no data is still empty.
+_CONTENT_SHAPES = {3: "chart", 6: "group", 11: "picture", 13: "picture", 28: "graphic"}
+
+
+def _drawn_content(sheet_api: Any) -> list[str]:
+    """What a worksheet shows besides cell values: ["chart", "chart", "picture"]. A sheet of
+    charts only (a "GRAPHS" sheet, field, Dec 2026) has no cells at all but is not empty.
+    Best effort: an unreadable shape list counts as nothing."""
+    found: list[str] = []
+    try:
+        shapes = sheet_api.Shapes
+        for i in range(1, int(shapes.Count) + 1):
+            kind = _CONTENT_SHAPES.get(int(shapes.Item(i).Type))
+            if kind:
+                found.append(kind)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Could not read the shapes of a sheet: {}", e)
+    return found
+
+
 def _count_values(values: object) -> int:
     """Count non-empty cells in a used-range payload — the 'populated' signature used to
     detect when async add-in data (PI DataLink) has stopped arriving."""
@@ -818,10 +840,20 @@ class ExcelRun:
             values = sheet.used_range.value
             if _has_any_value(values):
                 continue
+            drawn = _drawn_content(sheet.api)
+            if drawn:  # charts / pictures only: content, not an empty report
+                counts = {k: drawn.count(k) for k in dict.fromkeys(drawn)}
+                logger.info(
+                    "Sheet {!r} has no cell values but shows {} — not empty",
+                    name,
+                    ", ".join(f"{n} {k}(s)" for k, n in counts.items()),
+                )
+                continue
             raise ExcelJobError(
-                f"sheet {name!r} came out EMPTY after refresh — the data source produced "
-                "nothing. Check the worker log's COM add-in list and whether the service "
-                "account has access to the data source (e.g. PI)."
+                f"sheet {name!r} came out EMPTY after refresh (no cell values, charts or "
+                "pictures) — the data source produced nothing. Check the worker log's COM "
+                "add-in list and whether the service account has access to the data source "
+                "(e.g. PI)."
             )
 
     def scan_error_cells(
