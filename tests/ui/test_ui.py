@@ -2412,6 +2412,14 @@ def test_email_tab_puts_the_content_first_and_folds_empty_cc_and_bcc(qtbot):
     assert dlg.payload()["test"]["cc"] == []  # folding changes nothing that is saved
 
 
+def test_the_dashboard_opens_with_focus_on_new_job_not_guide(qtbot):
+    from reportflow.ui.windows.main_window import MainWindow
+
+    win = MainWindow(FakeApi(jobs=[]))
+    qtbot.addWidget(win)
+    assert win.focusWidget() is win.new_btn
+
+
 def test_the_guide_is_in_plain_sight(qtbot, monkeypatch):
     """0.17: a Guide button on the dashboard and "? Help for this tab" in the editor and
     Settings, each opening the guide where it helps."""
