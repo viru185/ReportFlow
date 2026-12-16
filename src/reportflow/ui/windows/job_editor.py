@@ -712,7 +712,8 @@ class JobEditorDialog(FormDialog):
         self.fail_if_empty.setChecked(True)
         self.fail_if_empty.setToolTip(
             "Safety net: if an included sheet contains no data at all after refresh, the "
-            "run fails with a clear error instead of emailing a blank report."
+            "run fails with a clear error instead of emailing a blank report. Charts and "
+            "pictures count as content."
         )
         self.fail_if_errors = QCheckBox(
             "Fail the run if an included sheet has error cells (strict)"
