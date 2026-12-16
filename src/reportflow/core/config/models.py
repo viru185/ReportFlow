@@ -146,6 +146,9 @@ class AppSettings(_Base):
     log_retention_days: int = Field(default=30, ge=1)
     # Verbose (DEBUG-level) logging for service, workers, and UI.
     debug_logging: bool = False
+    # 0.17: before each run starts Excel, do what Settings → Fix PI DataLink does (trust PI
+    # DataLink, take it off Excel's Disabled Items) for the service account. Off by default.
+    auto_fix_pi_datalink: bool = False
 
 
 class SmtpConfig(_Base):

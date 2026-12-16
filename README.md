@@ -366,9 +366,12 @@ and PI access):
 - **Then click Fix PI DataLink:** PI DataLink stays off for the service account — and every PI
   cell keeps its last-saved value while the report still goes out — when Windows hasn't trusted
   it (its one-time trust prompt never reaches a service account) or when Excel switched it off
-  (its *Disabled Items* list, after Excel crashed or was stopped while loading it). **File → Settings → Service account** shows which; **Fix PI DataLink**
-  fixes both for the service account (only PI add-ins an administrator installed). A run whose
-  PI DataLink didn't load says why in its warnings.
+  (its *Disabled Items* list, after Excel crashed or was stopped while loading it).
+  **File → Settings → Service account** shows which; **Fix PI DataLink** fixes both for the
+  service account (only PI add-ins an administrator installed). A run whose PI DataLink didn't
+  load says why in its warnings. **Fix automatically before each run** (the tick next to the
+  button, off by default; `[app] auto_fix_pi_datalink`) does the same in each run's worker just
+  before Excel starts, and records a run warning when it fixed something.
 - **Fresh install:** the installer asks for an optional **service account** and validates the
   credentials before continuing — enter the PI-enabled user there.
 - **Admin PowerShell (alternative):** `scripts\set-service-account.ps1 -User "DOMAIN\your_pi_user"`.

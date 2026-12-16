@@ -233,10 +233,14 @@ class ExcelRun:
         deadline: float | None = None,
         diagnostics: VstoDiagnostics | None = None,
         progress: Progress | None = None,
+        auto_fix_pi: bool = False,
     ) -> None:
         self._deadline = deadline
         self.diagnostics = diagnostics
         self.progress = progress
+        self.auto_fix_pi = auto_fix_pi
+        # What the PI DataLink auto-fix did before Excel started (run warnings).
+        self.pi_fix_notes: list[str] = []
         self.pi_datalink_connected = False
         self._source_paths: dict[int, tuple[Path, ...]] = {}
         self.opened_read_only = False
@@ -261,6 +265,8 @@ class ExcelRun:
         self._com_initialized = True
         self._acquire_startup_lock()
         try:
+            if self.auto_fix_pi:
+                self._auto_fix_pi()
             self._step("Starting Excel")
             self.app = self._create_app_with_retry()
             self.excel_pid = int(self.app.pid)
@@ -276,6 +282,27 @@ class ExcelRun:
             self._teardown()
             raise
         return self
+
+    def _auto_fix_pi(self) -> None:
+        """Settings → "Fix automatically before each run" (0.17): trust PI DataLink and take
+        it off Excel's Disabled Items for this account — BEFORE Excel starts, since Excel reads
+        that list at startup. Inside the startup lock, so parallel runs never fix at once.
+        Never fails the run."""
+        from reportflow.core.pi_fix import fix_pi_datalink
+        from reportflow.worker.diagnostics import windows_identity
+
+        self._step("Checking PI DataLink")
+        try:
+            fix = fix_pi_datalink()
+        except Exception as e:  # noqa: BLE001 — a check before the run, never its failure
+            logger.warning("PI DataLink auto-fix failed: {}", e)
+            self.pi_fix_notes = [f"Could not fix PI DataLink automatically: {e}"]
+            return
+        self.pi_fix_notes = fix.notes(windows_identity())
+        for note in self.pi_fix_notes:
+            logger.warning("PI DataLink auto-fix: {}", note)
+        if not self.pi_fix_notes:
+            logger.info("PI DataLink auto-fix: trusted and enabled — nothing to fix")
 
     def _step(self, text: str, *, workbook: str | None = None) -> None:
         """Tell the service what the run is doing (shown on the dashboard)."""

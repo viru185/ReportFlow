@@ -1864,6 +1864,48 @@ def test_settings_trust_pi_datalink_for_the_service_account(qtbot, monkeypatch):
     assert dlg.pi_trust_status.text().startswith("✓ Trusted and enabled for CORP\\pi_reports")
 
 
+def test_settings_auto_fix_tick_is_off_by_default_and_saved_with_the_app_settings(qtbot):
+    from reportflow.ui.windows.settings_dialog import SettingsDialog
+
+    dlg = SettingsDialog(FakeApi())
+    qtbot.addWidget(dlg)
+    assert dlg.auto_fix_pi.text() == "Fix automatically before each run"
+    assert not dlg.auto_fix_pi.isChecked()
+    assert dlg._sections()["app"]["auto_fix_pi_datalink"] is False
+    before = dlg.dirty_key()
+    dlg.auto_fix_pi.setChecked(True)
+    assert dlg._sections()["app"]["auto_fix_pi_datalink"] is True
+    assert dlg.dirty_key() != before  # unsaved: Cancel asks before discarding it
+
+    class On(FakeApi):
+        def get_config(self):
+            cfg = super().get_config()
+            cfg["app"]["auto_fix_pi_datalink"] = True
+            return cfg
+
+    again = SettingsDialog(On())
+    qtbot.addWidget(again)
+    assert again.auto_fix_pi.isChecked()
+
+
+def test_with_auto_fix_on_the_status_says_the_next_run_fixes_it(qtbot):
+    from reportflow.ui.windows.settings_dialog import SettingsDialog
+
+    api = FakeApi()
+    api.pi_trusted = True
+    api.pi_disabled = ("PI DataLink",)
+    dlg = SettingsDialog(api)
+    qtbot.addWidget(dlg)
+    assert "until you click Fix PI DataLink" in dlg.pi_trust_status.text()
+    assert dlg.pi_trust_status.property("tone") == "danger"
+    dlg.auto_fix_pi.setChecked(True)  # not saved yet
+    status = dlg.pi_trust_status.text()
+    assert "The next run fixes this by itself once you Save" in status
+    assert dlg.pi_trust_status.property("tone") == "warning"
+    dlg.auto_fix_pi.setChecked(False)
+    assert "until you click Fix PI DataLink" in dlg.pi_trust_status.text()
+
+
 def test_settings_fix_pi_datalink_switches_it_back_on_in_excel(qtbot, monkeypatch):
     """Trusted, but Excel had put PI DataLink on its Disabled Items list."""
     from PySide6.QtWidgets import QPushButton

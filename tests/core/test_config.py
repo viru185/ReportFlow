@@ -231,6 +231,14 @@ def test_debug_logging_setting_round_trips():
     assert load_config().app.debug_logging is True
 
 
+def test_pi_datalink_auto_fix_is_off_by_default_and_round_trips():
+    cfg = default_config()
+    assert cfg.app.auto_fix_pi_datalink is False
+    cfg.app.auto_fix_pi_datalink = True
+    save_config(cfg)
+    assert load_config().app.auto_fix_pi_datalink is True
+
+
 def test_job_lookup_is_case_insensitive():
     cfg = default_config()
     cfg.jobs.append(_sample_job())

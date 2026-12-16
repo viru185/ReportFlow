@@ -501,6 +501,11 @@ and takes PI add-ins off Excel's Disabled Items list (only PI add-ins an adminis
 nothing else changes). PI usually installs one PI DataLink for 64-bit Excel and one for 32-bit
 Excel, so both are listed. A run whose PI DataLink didn't load says why in its warnings.
 
+Tick **Fix automatically before each run** (next to the button, off by default, saved with
+**Save**) and every run does the same check just before it starts Excel — so a PI DataLink that
+Excel switched off after a crash is back on before the next report is built. It changes nothing
+when all is well; when it did fix something, the run's warnings say what.
+
 After applying the account, click **Build only** on the job to check. The worker log should show
 `Executing as DOMAIN\your_pi_user` (no trailing `$`) and
 `COM add-in 'PI DataLink': connected=True`, with real values instead of `#NAME?`.

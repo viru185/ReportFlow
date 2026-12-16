@@ -36,7 +36,7 @@ from reportflow.ui.feedback import (
     toast,
 )
 from reportflow.ui.group_editor import group_name_problem
-from reportflow.ui.kit import Button, ListWidget, SpinBox, set_variant
+from reportflow.ui.kit import Button, ListWidget, SpinBox, WrapLabel, set_variant
 from reportflow.ui.recipient_field import RecipientField, RecipientSet
 from reportflow.ui.suggestions import jobs_using_group, known_addresses
 from reportflow.ui.widgets import scroll_page, space_layout
@@ -58,7 +58,7 @@ def _addin_labels(addins: Iterable[dict[str, Any]]) -> list[str]:
 
 
 def _set_tone(label: QLabel, tone: str) -> None:
-    """Colour a status line: "danger", "success", or "" for the normal text colour."""
+    """Colour a status line: "danger", "warning", "success", or "" for the normal colour."""
     label.setProperty("tone", tone)
     repolish(label)
 
@@ -261,8 +261,9 @@ class SettingsDialog(FormDialog):
         # one-time prompt a service account never sees) and whose Excel hasn't switched it off
         # after a crash (its Disabled Items list). Either way PI cells silently keep their
         # last-saved values. One button fixes both.
-        self.pi_trust_status = QLabel("")
-        self.pi_trust_status.setWordWrap(True)
+        # A WrapLabel: above a row of controls in this form, a plain wrapped QLabel would be
+        # laid out at a guessed height (see kit.WrapLabel).
+        self.pi_trust_status = WrapLabel("")
         fix_pi = Button(
             "Fix PI DataLink",
             tooltip="Makes Excel load PI DataLink for the service account: records the trust "
@@ -271,9 +272,23 @@ class SettingsDialog(FormDialog):
             "it). Only for the PI add-ins an administrator installed; nothing else changes.",
         )
         fix_pi.clicked.connect(self._fix_pi_datalink)
-        trust_row = QHBoxLayout()
-        trust_row.addWidget(self.pi_trust_status, 1)
-        trust_row.addWidget(fix_pi)
+        # 0.17: the same fix before every run, by itself (saved with Save; off by default).
+        self.auto_fix_pi = QCheckBox("Fix automatically before each run")
+        self.auto_fix_pi.setToolTip(
+            "Before each run starts Excel, ReportFlow checks PI DataLink for the service "
+            "account and does what Fix PI DataLink does — only when something needs fixing. "
+            "The run's warnings say when it fixed something."
+        )
+        self.auto_fix_pi.toggled.connect(lambda _on: self._render_pi_status())
+        fix_row = QHBoxLayout()
+        fix_row.setSpacing(16)
+        fix_row.addWidget(fix_pi)
+        fix_row.addWidget(self.auto_fix_pi)
+        fix_row.addStretch(1)
+        trust_row = QVBoxLayout()
+        trust_row.setSpacing(10)
+        trust_row.addWidget(self.pi_trust_status)
+        trust_row.addLayout(fix_row)
 
         account_form.addRow(account_hint)
         account_form.addRow("Runs as", self.service_account)
@@ -533,6 +548,7 @@ class SettingsDialog(FormDialog):
         ui_cfg = cfg.get("ui", {})
         self.check_updates.setChecked(bool(ui_cfg.get("check_updates_on_startup", False)))
         self.debug_logging.setChecked(bool(app_cfg.get("debug_logging", False)))
+        self.auto_fix_pi.setChecked(bool(app_cfg.get("auto_fix_pi_datalink", False)))
 
         self._app_section_base: dict[str, Any] = app_cfg
         self._ui_section_base: dict[str, Any] = ui_cfg
@@ -564,7 +580,17 @@ class SettingsDialog(FormDialog):
         try:
             status = self._api.pi_trust_status()
         except ApiError:
+            self._pi_status = None
             self.pi_trust_status.setText("Unknown — the service is not reachable.")
+            return
+        self._pi_status = status
+        self._render_pi_status()
+
+    def _render_pi_status(self) -> None:
+        """The PI DataLink line, from the last status the service gave — re-worded when the
+        auto-fix tick changes (no new request)."""
+        status = getattr(self, "_pi_status", None)
+        if status is None:
             return
         addins = status.get("addins") or []
         account = status.get("account") or "the service account"
@@ -579,7 +605,14 @@ class SettingsDialog(FormDialog):
         missing = _addin_labels(a for a in addins if not a.get("trusted"))
         if missing:
             problems.append(f"not trusted: {', '.join(missing)}")
-        if problems:
+        if problems and self.auto_fix_pi.isChecked():
+            saved = bool(getattr(self, "_app_section_base", {}).get("auto_fix_pi_datalink"))
+            when = "The next run fixes this by itself" + ("" if saved else " once you Save")
+            self.pi_trust_status.setText(
+                f"⚠ For {account} — {'; '.join(problems)}. {when}, or click Fix PI DataLink now."
+            )
+            _set_tone(self.pi_trust_status, "warning")
+        elif problems:
             self.pi_trust_status.setText(
                 f"⚠ For {account} — {'; '.join(problems)}. PI cells will keep their last-saved "
                 "values until you click Fix PI DataLink."
@@ -785,6 +818,7 @@ class SettingsDialog(FormDialog):
                 "default_timeout_seconds": self.default_timeout.value() * 60,
                 "log_retention_days": self.log_retention.value(),
                 "debug_logging": self.debug_logging.isChecked(),
+                "auto_fix_pi_datalink": self.auto_fix_pi.isChecked(),
             },
             "ui": {
                 **getattr(self, "_ui_section_base", {}),

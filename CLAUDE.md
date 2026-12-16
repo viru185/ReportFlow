@@ -86,7 +86,10 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   only PIAFBuilder. `core/excel_disabled.py` removes PI entries (and their `StartupItems` crash
   markers) — never others: the list also holds documents. Matched by text, not by the
   REG_BINARY layout. Same button as trust ("Fix PI DataLink", in the service process). Stop and
-  timeouts kill Excel too — a run warning names this cause first.
+  timeouts kill Excel too — a run warning names this cause first. The opt-in "Fix automatically
+  before each run" (0.17, `core/pi_fix.py`, shared with the button) runs in `ExcelRun.__enter__`
+  INSIDE the startup mutex and BEFORE Excel starts: Excel reads Disabled Items at startup, and
+  parallel runs must not fix at once. It never fails a run.
 - **The service can't restart itself from inside its own process tree.** NSSM kills the
   tree on stop, so the 0.11 `cmd /c timeout … & nssm restart` helper never restarted it
   after an account change. Now `service_account.schedule_restart` exits with code 75; the

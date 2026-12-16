@@ -263,10 +263,16 @@ def _execute_once(
 
     ``outcome`` is caller-owned so the reaped-PID accounting survives even when this raises.
     """
-    run = ExcelRun(deadline=deadline, diagnostics=diagnostics, progress=progress)
+    run = ExcelRun(
+        deadline=deadline,
+        diagnostics=diagnostics,
+        progress=progress,
+        auto_fix_pi=request.auto_fix_pi_datalink,
+    )
     multi = len(request.workbooks) > 1
     try:
         with run:
+            outcome.warnings.extend(run.pi_fix_notes)
             outcome.warnings.extend(_addin_warning(name) for name in run.failed_addins)
             for index, task in enumerate(request.workbooks):
                 label = task.input_excel_path.name

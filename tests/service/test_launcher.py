@@ -529,3 +529,16 @@ def test_old_reports_stay_when_the_job_does_not_ask(tmp_path):
     rec = launcher.run_job_by_name("daily", RunTrigger.DRY_RUN)
     assert rec.status is RunStatus.SUCCESS and old.exists()
     assert len(launcher.run_store.report_files("daily")) > 1  # still recorded, in case it's on
+
+
+def test_the_pi_datalink_auto_fix_setting_reaches_the_worker(tmp_path):
+    job = _job(tmp_path)
+    config = _config(job)
+    launcher = _launcher(tmp_path, config)
+    slot, request, _ = launcher._prepare(config, job, RunTrigger.DRY_RUN)
+    launcher._forget(slot)
+    assert request.auto_fix_pi_datalink is False  # off by default
+    config.app.auto_fix_pi_datalink = True
+    slot, request, _ = launcher._prepare(config, job, RunTrigger.DRY_RUN)
+    launcher._forget(slot)
+    assert request.auto_fix_pi_datalink is True
