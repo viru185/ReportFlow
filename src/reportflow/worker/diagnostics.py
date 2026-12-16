@@ -138,16 +138,26 @@ class VstoDiagnostics:
         except Exception as exc:
             logger.warning("PI diagnostic setup incomplete: {}", redact_diagnostic_text(str(exc)))
 
-    def excel(self, app: Any) -> None:
+    def excel(self, app: Any, pid: int | None = None) -> None:
+        """Excel's facts. ``pid``: the run's checked EXCEL.EXE (see ExcelRun); None when it
+        couldn't be told — then only what Windows reported is kept, as evidence."""
         try:
+            try:
+                reported: int | None = int(app.pid)
+            except Exception:  # noqa: BLE001
+                reported = None
             self.evidence["excel"] = {
                 "version": str(app.api.Version),
                 "build": str(app.api.Build),
-                "pid": int(app.pid),
-                "bits": _excel_bits(int(app.pid)),
+                "pid": pid,
+                "bits": _excel_bits(pid) if pid else None,
             }
+            if reported != pid:
+                self.evidence["excel"]["reported_pid"] = reported
             try:
-                child_environment = psutil.Process(int(app.pid)).environ()
+                if not pid:
+                    raise psutil.NoSuchProcess(reported or 0)
+                child_environment = psutil.Process(pid).environ()
                 self.evidence["excel"]["vsto_logging_enabled"] = (
                     child_environment.get("VSTO_LOGALERTS") == "1"
                 )

@@ -24,7 +24,9 @@ def process_ref(pid: int | None = None) -> ProcessRef | None:
         return ProcessRef(
             pid=proc.pid, create_time=proc.create_time(), image=(proc.name() or "").lower()
         )
-    except psutil.Error:
+    except (psutil.Error, ValueError, OverflowError):
+        # ValueError: a negative "PID" — xlwings reports one when Windows can't tell which
+        # process owns Excel's window (Excel opened in another user's session, Mahan 2026).
         return None
 
 

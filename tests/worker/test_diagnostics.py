@@ -79,7 +79,9 @@ def test_excel_environment_evidence_never_exports_other_variables(tmp_path, monk
         ),
     )
     collector = diagnostics.VstoDiagnostics(tmp_path)
-    collector.excel(SimpleNamespace(pid=123, api=SimpleNamespace(Version="16.0", Build="123")))
+    collector.excel(
+        SimpleNamespace(pid=123, api=SimpleNamespace(Version="16.0", Build="123")), pid=123
+    )
     assert collector.evidence["excel"]["vsto_logging_enabled"]
     assert collector.evidence["excel"]["vsto_dialogs_suppressed"]
     assert "private" not in json.dumps(collector.evidence)
