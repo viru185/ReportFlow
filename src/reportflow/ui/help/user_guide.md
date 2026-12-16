@@ -340,15 +340,30 @@ is not a failure. Stopping a run that is still waiting simply takes it out of th
 
 ## Logs and history {#logs}
 
-- **Logs** on a job card — that job's run history: status, timings, output paths, error summaries
-  and the colour-coded log of each run. A run in progress shows its current step and a **Stop run**
-  button. Besides *Success* and *Failed*, a run can end as:
+- **Logs** on a job card — that job's run history. Pick a run on the left (*Today, 10:39 · Failed ·
+  scheduled · 29 s*) and the right side tells its story in plain words:
+  - **What happened** — one sentence, and **what to do** about it, with **Learn more** for the
+    part of this guide that explains it. *Excel couldn't start because nobody was logged on to the
+    server* is said that way — not as `0x8000401A`.
+  - **Steps** — what the run did, each with ✓ (done), ⚠ (done, with something to check), ✗ (where
+    it failed) or ■ (where it was stopped), and how long it took. Per-sheet steps are folded into
+    one line (*Froze values on 40 sheets · 1 min 10 s*).
+  - **Files and email** — the saved files (the folder button shows one in Explorer), what was
+    attached, and who was emailed.
+  - **Things to check** — the run's warnings in plain words. Add-ins only an administrator could
+    switch on (Microsoft Power Map, Inquire…) are left out here.
+  - **▸ Technical log (for support)** — folded: the run's id, its exact error and warnings, and the
+    full colour-coded worker log with a level filter and search. Nothing is ever left out of it.
+
+  A run in progress shows its steps so far and a **Stop run** button. Besides *Done* and *Failed*,
+  a run can end as:
   - **Timed out** — it reached the job's [time limit](#advanced); the last step is named.
   - **Stopped** — someone clicked Stop (not a failure).
   - **Interrupted** — the ReportFlow service stopped or restarted while the run was in flight (for
     example during an update). Nothing was emailed; run it again.
-- **Logs → Application logs** — the full rolling logs of the Service, Worker and UI. Switch
-  between them with one click, filter by level, search the text, read it colour-coded by severity.
+- **Logs → Application logs (technical)** — the full rolling logs of the Service, Worker and UI,
+  for support. Switch between them with one click, filter by level, search the text, read it
+  colour-coded by severity. To see what a job's runs did, use the job's own **Logs** instead.
 - **Logs → Send logs to support** — emails a diagnostic bundle (logs and sanitized settings, never
   passwords) to the configured support email.
 - **Logs → Delete old logs…** — frees disk space by deleting run folders, log files, bundles and
@@ -548,6 +563,26 @@ worker.
   copy with the original PI formulas against a known current-data query through Build only, then
   repeat after a service restart.
 
+### Excel won't start when nobody is logged on {#excelidentity}
+
+A scheduled run fails with *Excel couldn't start because nobody was logged on to the server*
+(technically: `0x8000401A`, "the configured identity is incorrect"), while runs started by hand
+work. Older versions also showed *pid must be a positive integer*.
+
+**Why:** Windows starts Excel for ReportFlow through DCOM, and on that server Excel's DCOM identity
+is set to **The interactive user** — "whoever is logged on to the screen". With nobody logged on
+there is no such user, so Excel can't start; with someone logged on, Excel opens in *their*
+session instead of the service's.
+
+**Fix (an administrator, once):**
+
+1. Run `dcomcnfg` (Component Services).
+2. Open Computers → My Computer → DCOM Config → **Microsoft Excel Application** → Properties.
+3. On the **Identity** tab choose **The launching user**, then OK.
+
+ReportFlow's service account then starts its own Excel whether or not anyone is logged on. Nothing
+else on the server changes.
+
 ### Build only — test without emailing {#dryrun}
 
 Each job card has a **Build only** button (it used to be called "Dry run"). It builds the full
@@ -558,9 +593,10 @@ delivery. The result and any warnings show in the run history.
 ### When a report email fails {#emailalerts}
 
 If a run builds fine but the email can't be sent (wrong SMTP settings, server unreachable), the run
-history shows a **warning banner** for that run — it never fails silently, and no pop-up interrupts
-you while a run is live. The job card also shows a small red **Email failed** tag, and the run history's
-`email:` line gives the reason. Fix the SMTP settings under File → Settings and run it again.
+history says so in red — *The report was built, but the email failed* — with the reason in plain
+words (*the mail server refused the sign-in*). It never fails silently, and no pop-up interrupts
+you while a run is live. The job card also shows a small red **Email failed** tag. Fix the settings
+under File → Settings → Email, use **Send test** there, and run the job again.
 
 ### Sending logs to the developer {#exportlogs}
 

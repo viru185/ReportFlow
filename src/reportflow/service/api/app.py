@@ -16,7 +16,7 @@ from loguru import logger
 from pydantic import BaseModel, EmailStr, Field
 
 from reportflow import __version__
-from reportflow.core import paths, secrets
+from reportflow.core import explain, paths, secrets
 from reportflow.core.config.loader import ConfigError, load_config, save_config
 from reportflow.core.config.models import RECIPIENT_FIELDS, AppConfig, JobConfig
 from reportflow.core.email import (
@@ -337,6 +337,8 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
         last_success = svc().run_store.latest_success_for_job(job.name)
         if next_runs is None:
             next_runs = svc().scheduler.next_run_times()
+        # 0.17: the last run in plain words, for the card's failure line and tooltip.
+        plain = explain.run(latest) if latest and latest.status is not RunStatus.RUNNING else None
         return {
             "name": job.name,
             "enabled": job.enabled,
@@ -354,6 +356,8 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
             "last_email_note": latest.email_note if latest else None,
             "last_email_failed": bool(latest and (latest.email_note or "").startswith("failed:")),
             "last_run_id": latest.run_id if latest else None,
+            "last_headline": plain.headline if plain else None,
+            "last_todo": plain.todo if plain else None,
             # 0.16: what the job's in-flight run is doing (None when it has none) — phase,
             # why it waits, the worker's current step, who asked it to stop.
             "active": svc().launcher.live_for_job(job.name),

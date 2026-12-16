@@ -32,6 +32,7 @@ ANCHORS = [
     "troubleshooting",
     "pidatalink",
     "pidatalink-fails",
+    "excelidentity",
     "dryrun",
     "emailalerts",
     "exportlogs",

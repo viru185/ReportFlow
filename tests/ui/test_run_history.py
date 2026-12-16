@@ -1,0 +1,188 @@
+"""0.17 run history: the run's story in plain words first, the technical log folded."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from reportflow.ui.windows.log_view import RunHistoryDialog, run_summary_line, took, when
+
+from .test_ui import FakeApi
+
+MAHAN = {
+    "run_id": "4f1c0e2a9b7d",
+    "job_name": "Action plan",
+    "status": "failed",
+    "trigger": "scheduled",
+    "is_test": False,
+    "started_at": "2026-12-16T07:00:02",
+    "finished_at": "2026-12-16T07:00:31",
+    "duration_seconds": 29,
+    "email_note": "not sent — run did not succeed",
+    "error_summary": "could not start Excel after 3 attempts: (-2146959334, 'The server "
+    "process could not be started because the configured identity is incorrect. Check the "
+    "username and password.', None, None)",
+    "warnings": ["add-in 'Microsoft Power Map for Excel' did not connect — x"],
+    "steps": [
+        {
+            "text": "Checking PI DataLink",
+            "started": "2026-12-16T07:00:02",
+            "ended": "2026-12-16T07:00:03",
+            "state": "ok",
+        },
+        {
+            "text": "Starting Excel",
+            "started": "2026-12-16T07:00:03",
+            "ended": "2026-12-16T07:00:31",
+            "state": "failed",
+            "note": "could not start Excel",
+        },
+    ],
+}
+GOOD = {
+    "run_id": "9a8b7c6d5e4f",
+    "job_name": "Action plan",
+    "status": "success",
+    "trigger": "manual",
+    "started_at": "2026-12-16T10:39:00",
+    "finished_at": "2026-12-16T10:41:20",
+    "duration_seconds": 140,
+    "output_xlsx_paths": [r"\\\\srv\\reports\\Action plan_20261216.xlsx"],
+    "pdf_paths": [],
+    "attachment_paths": [r"\\\\srv\\reports\\Action plan_20261216_email.xlsx"],
+    "email_note": "sent to 3 production recipient(s)",
+    "warnings": ["sheet 'Detailed report': 27 error cell(s) (#REF!) — delivered anyway"],
+    "steps": [
+        {
+            "text": "Starting Excel",
+            "started": "2026-12-16T10:39:00",
+            "ended": "2026-12-16T10:39:05",
+            "state": "ok",
+        },
+        *(
+            {
+                "text": f"Freezing values on 'S{i}'",
+                "started": "2026-12-16T10:39:05",
+                "ended": "2026-12-16T10:40:15",
+                "state": "ok",
+            }
+            for i in range(40)
+        ),
+        {
+            "text": "Checking for error cells",
+            "started": "2026-12-16T10:40:15",
+            "ended": "2026-12-16T10:40:20",
+            "state": "warning",
+            "note": "sheet 'Detailed report': 27 error cell(s) (#REF!) — delivered anyway",
+        },
+    ],
+}
+
+
+def _dialog(qtbot, runs, row=0):
+    dlg = RunHistoryDialog(FakeApi(runs=runs), "Action plan")
+    qtbot.addWidget(dlg)
+    dlg.runs.setCurrentRow(row)
+    dlg._show_selected()
+    return dlg
+
+
+def _texts(layout):
+    out = []
+    for i in range(layout.count()):
+        widget = layout.itemAt(i).widget()
+        if widget is not None and not widget.isHidden() and hasattr(widget, "text"):
+            out.append(widget.text())
+    return out
+
+
+def test_durations_and_times_read_naturally():
+    assert took(9) == "9 s" and took(130) == "2 min 10 s" and took(3900) == "1 h 5 min"
+    now = datetime(2026, 12, 16, 12, 0)
+    assert when("2026-12-16T10:39:00", now) == "Today, 10:39"
+    assert when("2026-12-15T18:00:00", now) == "Yesterday, 18:00"
+    assert when("2026-12-09T07:00:00", now) == "Wed 9 Dec, 07:00"
+    assert when("2025-12-09T07:00:00", now) == "Tue 9 Dec 2025, 07:00"
+    assert run_summary_line(MAHAN) == "scheduled · 29 s"
+
+
+def test_a_failed_run_says_what_happened_and_what_to_do(qtbot):
+    dlg = _dialog(qtbot, [MAHAN])
+    assert dlg.headline.text() == "Excel couldn't start because nobody was logged on to the server."
+    assert "The launching user" in dlg.todo.text()
+    assert not dlg.learn_more.isHidden() and dlg._help == "excelidentity"
+    assert dlg.card.property("tone") == "error"
+    steps = _texts(dlg.steps_grid)
+    assert "Checked PI DataLink" in steps and "Starting Excel" in steps  # ✗ keeps "-ing"
+    assert "✗" in steps and "✓" in steps
+    # Microsoft add-ins only an admin could switch on: not shown to the user...
+    assert dlg.checks_box.isHidden()
+    # ...but the technical log keeps every word, folded by default.
+    assert dlg.tech.isHidden()
+    assert "Power Map" in dlg.details.text() and "-2146959334" in dlg.details.text()
+    dlg.set_technical(True)
+    assert not dlg.tech.isHidden() and dlg.tech_toggle.text().startswith("▾")
+
+
+def test_a_good_run_shows_its_steps_files_and_things_to_check(qtbot):
+    dlg = _dialog(qtbot, [GOOD])
+    assert dlg.headline.text() == "Built and emailed to 3 people, with 1 thing to check."
+    assert dlg.card.property("tone") == "warning"
+    steps = _texts(dlg.steps_grid)
+    assert "Froze values on 40 sheets" in steps  # 40 per-sheet steps, one line
+    assert "1 min 10 s" in steps
+    assert "Checked for error cells" in steps
+    files = _texts(dlg.files_grid)
+    assert "Saved" in files and "Email" in files and "Emailed to 3 people." in files
+    checks = " ".join(
+        lbl.text() for lbl in dlg.checks_box.findChildren(type(dlg.headline)) if lbl.text()
+    )
+    assert "27 cells on “Detailed report” show Excel errors (#REF!)" in checks
+
+
+def test_the_run_list_says_when_and_how(qtbot):
+    dlg = _dialog(qtbot, [GOOD, MAHAN])
+    row = dlg.runs.itemWidget(dlg.runs.item(1))
+    assert row.status.text() == "Failed" and row.status.property("tone") == "danger"
+    assert row.sub.text() == "scheduled · 29 s"
+    good = dlg.runs.itemWidget(dlg.runs.item(0))
+    assert good.status.text() == "Done ⚠"
+
+
+def test_an_old_run_without_steps_says_so(qtbot):
+    old = {k: v for k, v in GOOD.items() if k != "steps"}
+    dlg = _dialog(qtbot, [old])
+    assert any("0.17" in t for t in _texts(dlg.steps_grid))
+
+
+def test_a_live_run_shows_its_steps_so_far(qtbot):
+    running = {
+        "run_id": "r9",
+        "job_name": "Action plan",
+        "status": "running",
+        "trigger": "manual",
+        "started_at": "2026-12-16T12:26:18",
+    }
+    api = FakeApi(runs=[running])
+    api.live = {
+        "run_id": "r9",
+        "phase": "running",
+        "step": "Refreshing data",
+        "step_since": "2026-12-16T12:27:00",
+        "stop_requested_by": None,
+        "steps": [
+            {
+                "text": "Starting Excel",
+                "started": "2026-12-16T12:26:18",
+                "ended": "2026-12-16T12:26:30",
+                "state": "ok",
+            },
+            {"text": "Refreshing data", "started": "2026-12-16T12:26:30", "state": "running"},
+        ],
+    }
+    dlg = RunHistoryDialog(api, "Action plan")
+    qtbot.addWidget(dlg)
+    dlg.runs.setCurrentRow(0)
+    dlg._show_selected()
+    assert dlg.headline.text() == "Running — refreshing data."
+    assert "Refreshing data…" in _texts(dlg.steps_grid)
+    assert not dlg.stop_button.isHidden()
