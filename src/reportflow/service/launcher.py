@@ -613,6 +613,7 @@ class Launcher:
             require_pi_datalink=job.require_pi_datalink,
             blank_out_values=job.blank_out_values,
             private_copy=job.private_copy,
+            auto_fix_pi_datalink=config.app.auto_fix_pi_datalink,
             timeout_seconds=timeout,
             is_test=is_test,
             debug=config.app.debug_logging,

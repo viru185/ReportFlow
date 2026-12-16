@@ -128,6 +128,8 @@ def reenable_pi_addins(*, base: str = OFFICE_KEY) -> tuple[list[str], list[str]]
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
                 winreg.DeleteValue(key, item.value)
+        except FileNotFoundError:
+            continue  # already removed (by the button, or another run)
         except OSError as e:
             if item.kind == DISABLED:
                 failed.append(f"{item.label}: {e}")

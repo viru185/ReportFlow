@@ -432,24 +432,23 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
     def apply_pi_trust() -> dict[str, Any]:
         """Settings → Fix PI DataLink: trust the PI add-ins and take them off Excel's
         Disabled Items list, for the service account."""
-        from reportflow.core import excel_disabled, vsto_trust
+        from reportflow.core.pi_fix import fix_pi_datalink
         from reportflow.service.service_account import current_account
 
         account = current_account()["account"]
         logger.info("API: fix PI DataLink for {}", account)
-        results = vsto_trust.trust_pi_addins()
-        for row in results:
+        fix = fix_pi_datalink()
+        for row in fix.results:
             logger.info("PI add-in {!r} ({}): {}", row["label"], row["manifest"], row["result"])
-        reenabled, failed = excel_disabled.reenable_pi_addins()
-        for name in reenabled:
+        for name in fix.reenabled:
             logger.info("PI add-in {!r}: taken off Excel's Disabled Items list", name)
-        for problem in failed:
+        for problem in fix.reenable_failed:
             logger.warning("Could not take a PI add-in off Excel's Disabled Items: {}", problem)
         return {
             "account": account,
-            "results": results,
-            "reenabled": reenabled,
-            "reenable_failed": failed,
+            "results": fix.results,
+            "reenabled": fix.reenabled,
+            "reenable_failed": fix.reenable_failed,
         }
 
     @app.put("/email-groups")
