@@ -342,10 +342,12 @@ class ExcelRun:
         except Exception as e:  # noqa: BLE001 — a check before the run, never its failure
             logger.warning("PI DataLink auto-fix failed: {}", e)
             self.pi_fix_notes = [f"Could not fix PI DataLink automatically: {e}"]
+            self._warn(self.pi_fix_notes[0])
             return
         self.pi_fix_notes = fix.notes(windows_identity())
         for note in self.pi_fix_notes:
             logger.warning("PI DataLink auto-fix: {}", note)
+            self._warn(note)
         if not self.pi_fix_notes:
             logger.info("PI DataLink auto-fix: trusted and enabled — nothing to fix")
 
@@ -353,6 +355,11 @@ class ExcelRun:
         """Tell the service what the run is doing (shown on the dashboard)."""
         if self.progress is not None:
             self.progress.step(text, workbook=workbook)
+
+    def _warn(self, note: str) -> None:
+        """The current step has something to check (its ⚠ in the run history)."""
+        if self.progress is not None:
+            self.progress.warn(note)
 
     def _connect_com_addins(self, app: xw.App) -> None:
         """Connect COM add-ins (e.g. PI DataLink) in this automation instance.
@@ -796,6 +803,7 @@ class ExcelRun:
             )
         for warning in self.settle_warnings:
             logger.warning("{}", warning)
+            self._warn(warning)
 
     def _wait_for_calc(self) -> None:
         assert self.app is not None

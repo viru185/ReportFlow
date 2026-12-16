@@ -6,7 +6,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from reportflow.core.ipc.contract import RunStatus
+from reportflow.core.ipc.contract import RunStatus, RunStep
 
 
 class RunTrigger(StrEnum):
@@ -45,3 +45,5 @@ class RunRecord(BaseModel):
     email_sent: bool = False
     # Human-readable email outcome: "sent to N recipient(s)", "not sent — …", "failed: …"
     email_note: str | None = None
+    # 0.17: what the run did, step by step — per-sheet steps folded (core/explain.py).
+    steps: list[RunStep] = Field(default_factory=list)

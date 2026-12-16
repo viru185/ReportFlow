@@ -34,12 +34,13 @@ from typing import Any
 
 from loguru import logger
 
-from reportflow.core import paths
+from reportflow.core import explain, paths
 from reportflow.core.config.models import AppConfig, JobConfig, stage_label
 from reportflow.core.email import send_report
 from reportflow.core.email.render import date_context, render_subject
 from reportflow.core.ipc import (
     RunStatus,
+    RunStep,
     SheetTask,
     WorkbookTask,
     WorkerProgress,
@@ -50,6 +51,7 @@ from reportflow.core.ipc import (
     read_result,
     write_request,
 )
+from reportflow.core.ipc.contract import StepState
 from reportflow.core.output_names import DEFAULT_OUTPUT_STEM, expand_output_name
 from reportflow.core.procs import kill_verified
 from reportflow.core.report_cleanup import delete_old_reports, record_run_files
@@ -68,6 +70,59 @@ def _elapsed_seconds(started_at: str | None, finished_at: str | None) -> float |
     except ValueError:
         return None
     return max(0.0, delta.total_seconds())
+
+
+def _wait_steps(slot: _Slot, started_at: str | None = None) -> list[RunStep]:
+    """The run's wait for another run, as a history step (only when it really waited)."""
+    if slot.first_wait is None:
+        return []
+    began = started_at or ""
+    ended = slot.admitted_at.isoformat(timespec="seconds") if slot.admitted_at else None
+    step = RunStep(text=f"Waiting: {slot.first_wait}", started=began, ended=ended)
+    if ended is not None:
+        step.state = "ok"
+    return [step]
+
+
+def _end_open_steps(steps: list[RunStep], at: str, state: StepState, note: str) -> list[RunStep]:
+    """A step still open when the run ended is where it stopped (or failed)."""
+    out = [s.model_copy() for s in steps]
+    for step in out:
+        if step.ended is None:
+            step.ended = at
+            step.state = state
+            step.note = step.note or note
+    return out
+
+
+def _fold(steps: list[RunStep]) -> list[RunStep]:
+    return [RunStep.model_validate(s) for s in explain.fold_steps([s.model_dump() for s in steps])]
+
+
+def _run_steps(
+    slot: _Slot, record: RunRecord, result: WorkerResult | None, reason: str | None
+) -> list[RunStep]:
+    """Every step of a finished run: its wait, then the worker's (from the result, or from
+    progress.json when there is none), with the open step closed the way the run ended."""
+    wait = _wait_steps(slot, record.started_at)
+    if wait and wait[0].ended is None:
+        wait[0].ended = (
+            slot.worker_started_at.isoformat(timespec="seconds") if slot.worker_started_at else None
+        )
+        wait[0].state = "ok"
+    worker = (
+        list(result.steps)
+        if result is not None and result.steps
+        else (list(slot.progress.steps) if slot.progress else [])
+    )
+    at = record.finished_at or datetime.now().isoformat(timespec="seconds")
+    ending: dict[str, tuple[StepState, str]] = {
+        "stop": ("stopped", f"stopped by {slot.stop_by}"),
+        "shutdown": ("stopped", "the ReportFlow service was stopping"),
+        "timeout": ("failed", "the job's time limit ran out"),
+    }
+    state, note = ending.get(reason or "", ("failed", "the report builder stopped unexpectedly"))
+    return _fold(_end_open_steps([*wait, *worker], at, state, note))
 
 
 def _format_duration(seconds: float | None) -> str:
@@ -204,6 +259,8 @@ class _Slot:
     proc: subprocess.Popen | None = None
     progress: WorkerProgress | None = None
     worker_started_at: datetime | None = None
+    first_wait: str | None = None  # 0.17: why it first had to wait (its history step)
+    admitted_at: datetime | None = None
 
 
 class Launcher:
@@ -354,6 +411,14 @@ class Launcher:
                 except Exception:  # noqa: BLE001 — a half-written file: treat as none
                     result = None
             step = progress.step if progress else None
+            record.steps = _fold(
+                _end_open_steps(
+                    list(result.steps if result else progress.steps if progress else []),
+                    record.finished_at or datetime.now().isoformat(timespec="seconds"),
+                    "stopped",
+                    "the ReportFlow service stopped or restarted",
+                )
+            )
             record.status = RunStatus.INTERRUPTED
             record.finished_at = record.finished_at or datetime.now().isoformat(timespec="seconds")
             record.email_note = "not sent — interrupted"
@@ -397,6 +462,9 @@ class Launcher:
             "worker_started_at": started.isoformat(timespec="seconds") if started else None,
             "stop_requested_by": slot.stop_by,
             "trigger": str(slot.trigger),
+            # 0.17: the steps so far, for the run history of a run still going
+            "steps": [s.model_dump() for s in _wait_steps(slot)]
+            + [s.model_dump() for s in (progress.steps if progress else [])],
         }
 
     def _dispatch_locked(self) -> None:
@@ -426,11 +494,13 @@ class Launcher:
                 reason = f"all {cap} run slot(s) are busy"
             if reason is not None:
                 slot.waiting_for = reason
+                slot.first_wait = slot.first_wait or reason
                 reserved_files.update(dict.fromkeys(slot.files, slot))
                 if slot.group:
                     reserved_groups.setdefault(slot.group, slot)
                 continue
             slot.admitted, slot.waiting_for = True, None
+            slot.admitted_at = datetime.now()
             self._queue.remove(slot)
             self._admitted.append(slot)
             held_files.update(dict.fromkeys(slot.files, slot))
@@ -559,6 +629,10 @@ class Launcher:
         """A run stopped (or interrupted by a shutdown) while it was still waiting."""
         record.finished_at = datetime.now().isoformat(timespec="seconds")
         record.duration_seconds = _elapsed_seconds(record.started_at, record.finished_at)
+        record.steps = [
+            step.model_copy(update={"ended": record.finished_at, "state": "stopped"})
+            for step in _wait_steps(slot, record.started_at)
+        ]
         if slot.stop_by is not None:
             record.status = RunStatus.STOPPED
             record.error_summary = (
@@ -753,6 +827,7 @@ class Launcher:
                 result = read_result(request.result_path)
             except Exception as e:  # noqa: BLE001
                 logger.error("Could not parse result for run {}: {}", request.run_id, e)
+        record.steps = _run_steps(slot, record, result, reason)
         if reason == "stop":
             record.status = RunStatus.STOPPED
             built = " — the report was built but not emailed" if result and result.ok else ""
@@ -852,13 +927,24 @@ class Launcher:
                 if request.is_test
                 else "production recipient(s)"
             )
+            began = datetime.now().isoformat(timespec="seconds")
             try:
                 recipients = send_report(config, job, context, attachments, is_test=request.is_test)
                 record.email_sent = True
                 record.email_note = f"sent to {len(recipients)} {kind}"
+                n = len(recipients)
+                step = RunStep(
+                    text=f"Emailing {n} {'person' if n == 1 else 'people'}", started=began
+                )
+                step.state = "ok"
             except Exception as e:  # noqa: BLE001 — email failure must not fail the run
                 record.email_note = f"failed: {e}"
                 logger.error("Emailing report for run {} failed: {}", record.run_id, e)
+                step = RunStep(
+                    text="Emailing the report", started=began, state="failed", note=str(e)
+                )
+            step.ended = datetime.now().isoformat(timespec="seconds")
+            record.steps = [*record.steps, step]
         logger.info("Run {} email: {}", record.run_id, record.email_note)
         self.run_store.upsert(record)
 

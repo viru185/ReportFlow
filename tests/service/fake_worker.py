@@ -26,6 +26,7 @@ from pathlib import Path
 from reportflow.core.ipc import (
     ProcessRef,
     RunStatus,
+    RunStep,
     WorkerProgress,
     WorkerResult,
     progress_path,
@@ -36,6 +37,14 @@ from reportflow.core.ipc import (
 from reportflow.core.procs import process_ref
 
 _SLEEPER = "import time; time.sleep(60)"
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _done(text: str, state: str = "ok", note: str = "") -> RunStep:
+    return RunStep(text=text, started=_now(), ended=_now(), state=state, note=note)  # type: ignore[arg-type]
 
 
 def _detached_sleeper(pid_file: Path) -> ProcessRef:
@@ -76,6 +85,10 @@ def main() -> int:
                 workbook="Tag_Overview.xlsm",
                 worker=process_ref(),
                 excels=[excel],
+                steps=[
+                    _done("Starting Excel"),
+                    RunStep(text="Freezing values on 'Problem Points'", started=_now()),
+                ],
             ),
             progress_path(request.result_path),
         )
@@ -97,7 +110,12 @@ def main() -> int:
 
     if mode == "fail":
         write_result(
-            WorkerResult(run_id=request.run_id, status=RunStatus.FAILED, message="boom"),
+            WorkerResult(
+                run_id=request.run_id,
+                status=RunStatus.FAILED,
+                message="boom",
+                steps=[_done("Starting Excel"), _done("Refreshing data", "failed", "boom")],
+            ),
             request.result_path,
         )
         return 1
@@ -139,6 +157,17 @@ def main() -> int:
             attachment_paths=[*attachments, *pdfs],
             warnings=warnings if mode == "warn" else [],
             excel_pid_reaped=True,
+            steps=[
+                _done("Starting Excel"),
+                _done("Opening t.xlsx"),
+                _done("Freezing values on 'Summary'"),
+                _done(
+                    "Freezing values on 'Detail'",
+                    "warning" if mode == "warn" else "ok",
+                    warnings[0] if mode == "warn" else "",
+                ),
+                _done("Saving report.xlsx"),
+            ],
         ),
         request.result_path,
     )

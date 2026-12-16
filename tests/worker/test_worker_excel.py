@@ -126,6 +126,18 @@ def test_success_freezes_and_exports(tmp_path):
     assert "Data" in src.sheetnames
     assert str(src["Summary"]["B1"].value).startswith("=")
 
+    # 0.17: every step is recorded for the run history, all done, none left open.
+    texts = [s.text for s in result.steps]
+    assert texts[0] == "Starting Excel"
+    for expected in (
+        "Refreshing data",
+        "Freezing values on 'Summary'",
+        "Exporting PDF of 'Detail'",
+    ):
+        assert expected in texts, texts
+    assert any(t.startswith("Saving ") for t in texts)
+    assert all(s.state == "ok" and s.ended for s in result.steps), result.steps
+
 
 def _make_broken_workbook(path: Path) -> None:
     wb = openpyxl.Workbook()
@@ -150,6 +162,8 @@ def test_error_cells_deliver_by_default(tmp_path):
     assert Path(result.output_xlsx_paths[0]).exists()
     assert any("#NAME?" in warning for warning in result.warnings)
     assert not (_excel_pids() - before), "ghost EXCEL.EXE leaked"
+    checked = next(s for s in result.steps if s.text == "Checking for error cells")
+    assert checked.state == "warning" and "#NAME?" in checked.note
 
 
 def test_error_cells_fail_in_strict_mode(tmp_path):
@@ -226,6 +240,8 @@ def test_missing_sheet_fails_cleanly(tmp_path):
     assert result.status is RunStatus.FAILED
     assert "not found" in result.message.lower()
     assert result.excel_pid_reaped is True
+    assert result.steps[-1].state == "failed"  # the step it failed on
+    assert result.steps[-1].text.startswith("Opening ")
     assert not (_excel_pids() - before)
     assert Path(tmp_path / "result.json").exists()
 

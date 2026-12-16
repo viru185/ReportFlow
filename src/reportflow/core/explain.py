@@ -1,0 +1,606 @@
+"""Plain words for a run: what happened, and what to do about it (0.17).
+
+One catalogue turns the technical text a run records — its error summary, warnings, email
+note and steps — into a sentence a plant user understands and the next thing to try. The
+technical text itself is never changed or dropped: the run history keeps it, word for word,
+under "Technical log (for support)", and the log files are untouched.
+
+Built from real field runs and from every message the worker and the service can write. Text
+the catalogue doesn't know falls back to "ReportFlow stopped while <step>" with the first line
+of the technical text.
+
+Pure (no Qt, no I/O): the run history, the dashboard card and the failure email all use it.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Any, Literal
+
+Tone = Literal["success", "warning", "error", "info"]
+
+# Fixes the catalogue points at, said the same way everywhere.
+_FIX_PI = (
+    "Open Settings → Service account → Fix PI DataLink (or tick “Fix automatically before "
+    "each run” there), then run the job again."
+)
+_EXPORT_LOGS = "If it happens again, use Help → Export logs and send the file to support."
+_TIMEOUT_TODO = (
+    "If the report is simply large, raise Time limit in Edit → Advanced. If it usually "
+    "finishes quickly, run it by hand and watch what it waits for."
+)
+_DCOM = (
+    "Ask IT to set Excel's DCOM identity to “The launching user”: run dcomcnfg → Component "
+    "Services → Computers → My Computer → DCOM Config → Microsoft Excel Application → "
+    "Properties → Identity."
+)
+
+
+@dataclass(frozen=True)
+class Plain:
+    """One thing said plainly: a headline, what to do, and the guide section for more."""
+
+    headline: str
+    todo: str = ""
+    help: str | None = None  # user-guide anchor ("Learn more")
+    tone: Tone = "error"
+    detail: str = ""  # the first line of technical text the catalogue didn't know
+
+
+@dataclass(frozen=True)
+class _Rule:
+    pattern: re.Pattern[str]
+    headline: str | Callable[[re.Match[str]], str]
+    todo: str = ""
+    help: str | None = None
+
+    def apply(self, text: str, tone: Tone) -> Plain | None:
+        match = self.pattern.search(text)
+        if match is None:
+            return None
+        headline = self.headline(match) if callable(self.headline) else self.headline
+        return Plain(headline.format(**match.groupdict()), self.todo, self.help, tone)
+
+
+def _rule(
+    pattern: str,
+    headline: str | Callable[[re.Match[str]], str],
+    todo: str = "",
+    help: str | None = None,
+) -> _Rule:
+    return _Rule(re.compile(pattern, re.IGNORECASE | re.DOTALL), headline, todo, help)
+
+
+def _cells(match: re.Match[str]) -> str:
+    n = int(match.group("n"))
+    sheet = match.group("sheet")
+    kinds = match.group("kinds")
+    cells = f"{n} cell{'' if n == 1 else 's'}"
+    verb = "shows" if n == 1 else "show"
+    return f"{cells} on “{sheet}” {verb} Excel errors ({kinds}) — sent anyway."
+
+
+# Why a run failed — first match wins, so the specific comes before the general.
+_FAILURES: list[_Rule] = [
+    _rule(
+        r"configured identity is incorrect|0x8000401A|-2146959334",
+        "Excel couldn't start because nobody was logged on to the server.",
+        _DCOM + " Scheduled runs need it; nothing else changes.",
+        "excelidentity",
+    ),
+    _rule(
+        r"pid must be a positive integer",
+        "Excel opened in another Windows session, so ReportFlow lost track of it.",
+        "This version copes with it — run the job again. To stop it for good: " + _DCOM,
+        "excelidentity",
+    ),
+    _rule(
+        r"Excel startup access denied|0x80070005",
+        "Windows didn't let the service account start Excel.",
+        "Ask IT to allow the service account to launch Excel (dcomcnfg → Microsoft Excel "
+        "Application → Properties → Security).",
+        "troubleshooting",
+    ),
+    _rule(
+        r"RPC server is unavailable|-2147023174|rejected by callee|-2147418111|-2147417848"
+        r"|disconnected from its clients",
+        "Excel stopped responding during the run.",
+        "Run the job again. If it keeps happening, check nothing else uses Excel on the "
+        "server at report time.",
+        "troubleshooting",
+    ),
+    _rule(
+        r"could not start Excel",
+        "Excel didn't start.",
+        "Run the job again. If it keeps failing, check Excel opens normally on the server for "
+        "the service account. " + _EXPORT_LOGS,
+        "troubleshooting",
+    ),
+    _rule(
+        r"PI DataLink is required but Excel has switched it off",
+        "PI DataLink is switched off in Excel for the service account, and this job needs it.",
+        _FIX_PI,
+        "pidatalink",
+    ),
+    _rule(
+        r"PI DataLink is required but Windows has not trusted it",
+        "Windows hasn't trusted PI DataLink for the service account, so it can't load.",
+        _FIX_PI,
+        "pidatalink",
+    ),
+    _rule(
+        r"PI DataLink is required but did not connect",
+        "PI DataLink didn't start, and this job needs it.",
+        _FIX_PI + " " + _EXPORT_LOGS,
+        "pidatalink-fails",
+    ),
+    _rule(
+        r"error cells.*#NAME\?",
+        "Some cells show #NAME? — an Excel add-in such as PI DataLink didn't load.",
+        _FIX_PI,
+        "pidatalink-fails",
+    ),
+    _rule(
+        r"contain Excel error cells",
+        "Some sheets have Excel error cells (#REF!, #DIV/0!…), and this job stops on them.",
+        "Fix those formulas in the workbook, or untick “Fail the run if an included sheet has "
+        "error cells” in Edit → Advanced.",
+        "advanced",
+    ),
+    _rule(
+        r"sheet '(?P<sheet>[^']+)' came out EMPTY",
+        "Sheet “{sheet}” came out empty — its data source returned nothing.",
+        "Open the workbook on the server as the service account and refresh it: the data "
+        "connection (e.g. PI) must work for that account.",
+        "pidatalink-fails",
+    ),
+    _rule(
+        r"selected sheet\(s\) not found in workbook: \[(?P<sheets>[^\]]*)\]",
+        "A sheet this job uses isn't in the workbook any more: {sheets}.",
+        "Edit the job: untick the missing sheet, or tick its new name.",
+        "jobs",
+    ),
+    _rule(
+        r"workbook template not found: (?P<path>[^\n]+)",
+        "The workbook isn't where the job expects it: {path}",
+        "Check the file is still there and its network drive is reachable — or Edit the job "
+        "and replace the workbook.",
+        "jobs",
+    ),
+    _rule(
+        r"could not read (?P<name>.+?) — it may be being saved or locked",
+        "{name} was locked by another program, so it couldn't be read.",
+        "Run the job again in a minute. If someone keeps it open for editing at report time, "
+        "ask them to close it.",
+        "runs",
+    ),
+    _rule(
+        r"sheet '(?P<sheet>[^']+)' is protected, so its formulas can't be frozen",
+        "Sheet “{sheet}” is protected, so its formulas couldn't be frozen to values.",
+        "Unprotect the sheet in the workbook, or untick “Freeze formulas to values” on the "
+        "job's Output tab.",
+        "output",
+    ),
+    _rule(
+        r"output path equals (?:the|an) input workbook",
+        "The report would have overwritten its own workbook, so it wasn't saved.",
+        "Edit the job → Output: choose another output folder or file name.",
+        "output",
+    ),
+    _rule(
+        r"output files have the same path",
+        "Two of this job's report files would get the same name.",
+        "Edit the job → Output: add {workbook} to the file name.",
+        "output",
+    ),
+    _rule(
+        r"Unable to set the Visible property|must contain at least one visible",
+        "Excel wouldn't show or hide one of the sheets.",
+        "Check the workbook isn't protected (Review → Protect Workbook) and that at least one "
+        "emailed sheet stays visible.",
+        "attachments",
+    ),
+    _rule(
+        r"Excel attachment sheet selection failed",
+        "The Excel attachment couldn't be made with just the chosen sheets.",
+        "Run the job again. " + _EXPORT_LOGS,
+        "attachments",
+    ),
+    _rule(
+        r"every workbook failed",
+        "None of this job's workbooks could be built.",
+        "The technical log below says why for each one.",
+        "jobs",
+    ),
+    _rule(
+        r"worker executable not found",
+        "ReportFlow's files are incomplete on this computer.",
+        "Reinstall ReportFlow (run the installer again).",
+        "updates",
+    ),
+    _rule(
+        r"worker produced no result|launcher error",
+        "ReportFlow's report builder stopped unexpectedly.",
+        "Run the job again. " + _EXPORT_LOGS,
+        "exportlogs",
+    ),
+    _rule(
+        r"timed out",
+        "The report took longer than its time limit.",
+        _TIMEOUT_TODO,
+        "advanced",
+    ),
+]
+
+# Add-ins only an administrator can switch on, which reports never use: dropped from the
+# plain view (still in the technical log).
+_NOISE_ADDINS = re.compile(r"^(Microsoft\b|Inquire$|Analysis ToolPak|Solver)", re.IGNORECASE)
+
+_WARNINGS: list[_Rule] = [
+    _rule(
+        r"add-in '(?P<name>[^']*PI[^']*)' did not connect: Excel has switched it off",
+        "PI DataLink is switched off in Excel, so PI cells kept their last-saved values.",
+        _FIX_PI,
+        "pidatalink",
+    ),
+    _rule(
+        r"add-in '(?P<name>[^']*PI[^']*)' did not connect: Windows has not trusted it",
+        "Windows hasn't trusted PI DataLink, so PI cells kept their last-saved values.",
+        _FIX_PI,
+        "pidatalink",
+    ),
+    _rule(
+        r"add-in '(?P<name>[^']*PI[^']*)' did not connect",
+        "PI DataLink didn't start, so PI cells may show old values.",
+        _FIX_PI,
+        "pidatalink-fails",
+    ),
+    _rule(
+        r"add-in '(?P<name>[^']+)' did not connect",
+        "The Excel add-in “{name}” didn't start, so its data may not have refreshed.",
+        "",
+        "pidatalink",
+    ),
+    _rule(
+        r"sheet '(?P<sheet>[^']+)': (?P<n>\d+) error cell\(s\) \((?P<kinds>[^)]*)\) — delivered",
+        _cells,
+        "Check those formulas in the workbook.",
+        "advanced",
+    ),
+    _rule(
+        r"sheet '(?P<sheet>[^']+)' has \d+ populated cells but the workbook opened with",
+        "Sheet “{sheet}” may be incomplete — its data was still loading when time ran out.",
+        "Raise “Wait for add-in data” in Edit → Advanced.",
+        "advanced",
+    ),
+    _rule(
+        r"data was still changing when the settle budget",
+        "Data was still changing when ReportFlow stopped waiting, so the report may be incomplete.",
+        "Raise “Wait for add-in data” in Edit → Advanced.",
+        "advanced",
+    ),
+    _rule(
+        r"(?P<name>[^:]+?) opened read-only",
+        "{name} opened read-only — someone may have had it open, so live data may not have "
+        "refreshed.",
+        "Tick “Work on a private copy of each workbook” in Edit → Advanced, or ask whoever "
+        "has it open to close it at report time.",
+        "advanced",
+    ),
+    _rule(
+        r"sheet '(?P<sheet>[^']+)': (?P<n>\d+) cell\(s\) could not be frozen",
+        "{n} cells on “{sheet}” still hold formulas (a data table or array formula couldn't "
+        "be frozen).",
+        "Recipients without your data connections may see errors there.",
+        "output",
+    ),
+    _rule(
+        r"sheet '(?P<sheet>[^']+)': (?P<n>\d+) error cell\(s\) such as #SPILL! were frozen",
+        "{n} cells on “{sheet}” showed errors and were sent as text.",
+        "Check those formulas in the workbook.",
+        "output",
+    ),
+    _rule(
+        r"workbook '(?P<name>[^']+)' failed — not attached",
+        "{name} couldn't be built, so it was left out of the email.",
+        "",
+        "jobs",
+    ),
+    _rule(
+        r"email template not found",
+        "The job's email template file is missing, so the default template was used.",
+        "Edit the job → Email → Edit email template… and pick it again.",
+        "template",
+    ),
+    _rule(
+        r"switched (?:it )?back on before this run|ReportFlow switched it back on",
+        "Excel had switched PI DataLink off; ReportFlow switched it back on before the run.",
+        "Nothing to do — this is what “Fix automatically before each run” is for.",
+        "pidatalink",
+    ),
+    _rule(
+        r"ReportFlow trusted it before this run",
+        "Windows hadn't trusted PI DataLink; ReportFlow trusted it before the run.",
+        "Nothing to do.",
+        "pidatalink",
+    ),
+    _rule(
+        r"Could not fix PI DataLink automatically",
+        "ReportFlow couldn't fix PI DataLink automatically before the run.",
+        "Open Settings → Service account → Fix PI DataLink.",
+        "pidatalink",
+    ),
+]
+
+
+def _first_line(text: str) -> str:
+    return (text or "").strip().splitlines()[0].strip() if (text or "").strip() else ""
+
+
+def failure(error: str, *, step: str | None = None) -> Plain:
+    """Why a run failed, plainly. ``step``: the step it was on (for unknown text)."""
+    for rule in _FAILURES:
+        plain = rule.apply(error or "", "error")
+        if plain is not None:
+            prefix = _workbook_prefix(error)
+            if prefix and prefix not in plain.headline:
+                plain = replace(plain, headline=f"{prefix}: {plain.headline}")
+            return plain
+    while_ = f" while {_lower_first(step)}" if step else ""
+    return Plain(
+        f"ReportFlow stopped{while_}.",
+        "The technical log below has the details. " + _EXPORT_LOGS,
+        "logs",
+        "error",
+        detail=_first_line(error),
+    )
+
+
+def warning(text: str) -> Plain | None:
+    """A run warning, plainly — None for noise only an administrator could act on."""
+    noise = re.search(r"add-in '(?P<name>[^']+)' did not connect", text or "")
+    if noise and _NOISE_ADDINS.search(noise.group("name")):
+        return None
+    for rule in _WARNINGS:
+        plain = rule.apply(text or "", "warning")
+        if plain is not None:
+            prefix = _workbook_prefix(text)
+            if prefix and prefix not in plain.headline:
+                plain = replace(plain, headline=f"{prefix}: {plain.headline}")
+            return plain
+    return Plain(_first_line(text), tone="warning")
+
+
+def warnings(texts: Iterable[str]) -> list[Plain]:
+    """Plain warnings, noise dropped, each said once."""
+    seen: set[str] = set()
+    out: list[Plain] = []
+    for text in texts:
+        plain = warning(text)
+        if plain is not None and plain.headline not in seen:
+            seen.add(plain.headline)
+            out.append(plain)
+    return out
+
+
+_WORKBOOK_PREFIX = re.compile(r"^(?P<file>[^:\n'\"]+\.xls[xmb]?): ", re.IGNORECASE)
+
+
+def _workbook_prefix(text: str) -> str:
+    match = _WORKBOOK_PREFIX.match(text or "")
+    return match.group("file") if match else ""
+
+
+def _lower_first(text: str) -> str:
+    return text[:1].lower() + text[1:] if text and not text[:2].isupper() else text
+
+
+# -- email --------------------------------------------------------------------------------
+
+
+def email(note: str | None) -> Plain | None:
+    """The run's email outcome, plainly (None when nothing was recorded)."""
+    note = (note or "").strip()
+    if not note:
+        return None
+    sent = re.match(r"sent to (?P<n>\d+) (?P<kind>test|production)", note)
+    if sent:
+        n = int(sent.group("n"))
+        people = f"{n} {'person' if n == 1 else 'people'}"
+        if sent.group("kind") == "test":
+            return Plain(
+                f"Emailed to {people} — the job's Test recipients (it is in Testing).",
+                tone="success",
+                help="email",
+            )
+        return Plain(f"Emailed to {people}.", tone="success", help="email")
+    if note.startswith("failed"):
+        return Plain(
+            f"The email couldn't be sent: {_smtp_reason(note)}",
+            "Check Settings → Email and use Send test there, then run the job again.",
+            "emailalerts",
+            "error",
+        )
+    known: dict[str, tuple[str, Tone]] = {
+        "not sent — build only": ("Not emailed — this was a Build only run.", "info"),
+        "not sent — run did not succeed": ("Not emailed — the report wasn't built.", "info"),
+        "not sent — stopped": ("Not emailed — the run was stopped.", "info"),
+        "not sent — interrupted": ("Not emailed — the run was interrupted.", "info"),
+        "not sent — no attachments selected": (
+            "Not emailed — nothing is ticked to attach (Email as Excel or PDF).",
+            "warning",
+        ),
+    }
+    if note in known:
+        text, tone = known[note]
+        return Plain(text, tone=tone, help="attachments" if "attach" in text else "email")
+    return Plain(note[:1].upper() + note[1:], tone="info")
+
+
+def _smtp_reason(note: str) -> str:
+    text = note.lower()
+    if "535" in text or "authentication" in text or "username and password" in text:
+        return "the mail server refused the sign-in."
+    if "getaddrinfo" in text or "name or service" in text or "nodename" in text:
+        return "the mail server's name couldn't be found."
+    if "timed out" in text or "10060" in text or "refused" in text and "recipient" not in text:
+        return "the mail server couldn't be reached."
+    if "recipient" in text or "550" in text or "553" in text:
+        return "the mail server refused a recipient address."
+    if "certificate" in text or "ssl" in text or "tls" in text:
+        return "the secure connection to the mail server failed."
+    return _first_line(note.removeprefix("failed:").strip()) or "unknown reason."
+
+
+# -- the whole run --------------------------------------------------------------------------
+
+
+def _get(run: Mapping[str, Any] | Any, key: str, default: Any = None) -> Any:
+    if isinstance(run, Mapping):
+        return run.get(key, default)
+    value = getattr(run, key, default)
+    return value.value if hasattr(value, "value") and key in ("status", "trigger") else value
+
+
+def last_step(run: Mapping[str, Any] | Any) -> str | None:
+    steps = _get(run, "steps") or []
+    if not steps:
+        return None
+    last = steps[-1]
+    return str(last.get("text") if isinstance(last, Mapping) else last.text)
+
+
+def run(run: Mapping[str, Any] | Any) -> Plain:
+    """The one-line story of a run — its history card's headline and what to do."""
+    status = str(_get(run, "status") or "")
+    error = str(_get(run, "error_summary") or "")
+    note = _get(run, "email_note")
+    count = len(warnings(_get(run, "warnings") or []))
+    if status == "running":
+        step = last_step(run)
+        said = f"Running — {_lower_first(step)}." if step else "Waiting to start."
+        return Plain(said, tone="info")
+    if status == "success":
+        mail = email(note)
+        things = f", with {count} thing{'' if count == 1 else 's'} to check" if count else ""
+        tone: Tone = "warning" if count else "success"
+        if mail is not None and mail.tone == "error":
+            said = f"The report was built, but the email failed{things}."
+            return Plain(said, mail.todo, mail.help, "error")
+        if mail is not None and mail.tone == "success":
+            people = re.match(r"Emailed to (?P<who>\d+ (?:person|people))", mail.headline)
+            to = people.group("who") if people else "its recipients"
+            test = " (Test recipients)" if "Test recipients" in mail.headline else ""
+            return Plain(f"Built and emailed to {to}{test}{things}.", tone=tone)
+        if note == "not sent — no attachments selected":
+            said = "Built, but not emailed — nothing is ticked to attach."
+            return Plain(said, "", "attachments", "warning")
+        built = "Built — not emailed (Build only)" if note == "not sent — build only" else "Built"
+        return Plain(f"{built}{things}.", tone=tone)
+    if status == "stopped":
+        who = re.match(r"Stopped by (?P<who>.+?) at (?P<at>\d{1,2}:\d{2})", error)
+        said = f"Stopped by {who.group('who')} at {who.group('at')}." if who else "Stopped."
+        todo = (
+            "The report was built but not emailed — run it again to send it."
+            if "built but not emailed" in error
+            else ""
+        )
+        return Plain(said, todo, "stop", "info")
+    if status == "interrupted":
+        was_built = "after this report was built" in error
+        return Plain(
+            "The ReportFlow service stopped or restarted during this run"
+            + (", after the report was built but before it was emailed." if was_built else "."),
+            "Nothing was emailed — run the job again.",
+            "stop",
+            "error",
+        )
+    if status == "timed_out":
+        limit = re.search(r"timed out after (?P<limit>[^(]+?) \(", error)
+        at = re.search(r"Last step: (?P<step>[^.]+)\.", error)
+        head = "The report took longer than its time limit"
+        if limit:
+            head += f" ({limit.group('limit')})"
+        head += f", while {_lower_first(at.group('step'))}." if at else "."
+        return Plain(head, _TIMEOUT_TODO, "advanced", "error")
+    return failure(error, step=last_step(run))
+
+
+# -- steps -----------------------------------------------------------------------------------
+
+# Steps that repeat per sheet fold into one line in the history.
+_FOLDS = [
+    (re.compile(r"^Freezing values on '.+'$"), "Freezing values on {n} sheets"),
+    (re.compile(r"^Exporting PDF of '.+'$"), "Making {n} PDFs"),
+]
+
+# Done steps read in the past tense: "Refreshed data · 2m 10s".
+_PAST = [
+    ("Starting Excel", "Started Excel"),
+    ("Checking PI DataLink", "Checked PI DataLink"),
+    ("Copying ", "Copied "),
+    ("Opening ", "Opened "),
+    ("Refreshing data", "Refreshed data"),
+    ("Waiting for add-in data", "Waited for add-in data"),
+    ("Checking for error cells", "Checked for error cells"),
+    ("Freezing values on ", "Froze values on "),
+    ("Exporting PDF of ", "Made the PDF of "),
+    ("Removing the sheets not included", "Removed the sheets not used"),
+    ("Saving ", "Saved "),
+    ("Making ", "Made "),
+    ("Emailing ", "Emailed "),
+    ("Waiting: ", "Waited: "),
+]
+
+
+def step_label(text: str, state: str) -> str:
+    """A step as the history shows it — past tense once it is done."""
+    if state in ("ok", "warning"):
+        for now, past in _PAST:
+            if text.startswith(now):
+                return past + text[len(now) :]
+    return text
+
+
+def fold_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fold runs of per-sheet steps into one ("Froze values on 40 sheets"). Dicts in the
+    :class:`~reportflow.core.ipc.RunStep` shape; the worst state of a fold wins."""
+    rank = {"ok": 0, "running": 1, "warning": 2, "stopped": 3, "failed": 4}
+    out: list[dict[str, Any]] = []
+    for step in steps:
+        text = str(step.get("text", ""))
+        fold = next((f for f in _FOLDS if f[0].match(text)), None)
+        prev = out[-1] if out else None
+        if fold is not None and prev is not None and prev.get("_fold") is fold:
+            prev["count"] = int(prev.get("count", 1)) + int(step.get("count", 1))
+            prev["ended"] = step.get("ended")
+            if rank.get(step.get("state", "ok"), 0) > rank.get(prev.get("state", "ok"), 0):
+                prev["state"] = step.get("state")
+            notes = [n for n in (prev.get("note"), step.get("note")) if n]
+            prev["note"] = "; ".join(dict.fromkeys(notes))
+            prev["_texts"].append(text)
+            continue
+        item = dict(step)
+        if fold is not None:
+            item["_fold"] = fold
+            item["_texts"] = [text]
+        out.append(item)
+    for item in out:
+        fold = item.pop("_fold", None)
+        texts = item.pop("_texts", None)
+        if fold is not None and texts is not None and len(texts) > 1:
+            template = fold[1]
+            item["text"] = template.format(n=len(texts))
+    return out
+
+
+def step_seconds(step: Mapping[str, Any]) -> float | None:
+    try:
+        started = datetime.fromisoformat(str(step.get("started")))
+        ended = datetime.fromisoformat(str(step.get("ended")))
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, (ended - started).total_seconds())
