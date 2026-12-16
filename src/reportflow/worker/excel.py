@@ -140,6 +140,28 @@ def _drawn_content(sheet_api: Any) -> list[str]:
     return found
 
 
+def _excel_pids() -> dict[int, float]:
+    """Every running EXCEL.EXE: {pid: create time} (other users' too — names are readable)."""
+    found: dict[int, float] = {}
+    for proc in psutil.process_iter(["name", "create_time"]):
+        try:
+            if (proc.info.get("name") or "").lower() == "excel.exe":
+                found[proc.pid] = float(proc.info.get("create_time") or 0.0)
+        except (psutil.Error, TypeError, ValueError):
+            continue
+    return found
+
+
+def _is_excel(pid: int | None) -> bool:
+    """True when ``pid`` is a live EXCEL.EXE (False for None, 0, negative or another program)."""
+    if not pid or pid <= 0:
+        return False
+    try:
+        return (psutil.Process(pid).name() or "").lower() == "excel.exe"
+    except (psutil.Error, ValueError, OverflowError):
+        return False
+
+
 def _count_values(values: object) -> int:
     """Count non-empty cells in a used-range payload — the 'populated' signature used to
     detect when async add-in data (PI DataLink) has stopped arriving."""
@@ -290,13 +312,14 @@ class ExcelRun:
             if self.auto_fix_pi:
                 self._auto_fix_pi()
             self._step("Starting Excel")
+            before = _excel_pids()
             self.app = self._create_app_with_retry()
-            self.excel_pid = int(self.app.pid)
-            if self.progress is not None:
+            self.excel_pid = self._resolve_excel_pid(before)
+            if self.progress is not None and self.excel_pid:
                 self.progress.add_excel(self.excel_pid)  # Stop / a timeout can close it
             logger.info("Excel session started (pid={})", self.excel_pid)
             if self.diagnostics is not None:
-                self.diagnostics.excel(self.app)
+                self.diagnostics.excel(self.app, pid=self.excel_pid)
             self._harden(self.app)
             self._connect_com_addins(self.app)
         except Exception:
@@ -410,6 +433,46 @@ class ExcelRun:
             win32api.CloseHandle(handle)
         except Exception as e:  # noqa: BLE001
             logger.debug("CloseHandle(mutex) failed: {}", e)
+
+    def _resolve_excel_pid(self, before: dict[int, float]) -> int | None:
+        """The EXCEL.EXE this run started — never a made-up number.
+
+        xlwings asks Windows which process owns Excel's window. When Excel opens in another
+        user's session (Excel's DCOM identity set to "The interactive user" — field,
+        Dec 2026) Windows can't answer and xlwings returns garbage, sometimes negative; 0.16
+        then failed the run. Trust the reported PID only if it is a live EXCEL.EXE, else take
+        the EXCEL.EXE that appeared while this run started Excel (inside the startup lock, so
+        no other run started one at the same moment), else carry on without one.
+        """
+        assert self.app is not None
+        try:
+            reported: int | None = int(self.app.pid)
+        except Exception:  # noqa: BLE001
+            reported = None
+        if _is_excel(reported):
+            return reported
+        new = {pid: started for pid, started in _excel_pids().items() if pid not in before}
+        hint = (
+            "Excel may be opening in another user's session — check Excel's DCOM identity "
+            "(dcomcnfg → Microsoft Excel Application → Identity → The launching user)"
+        )
+        if new:
+            pid = max(new, key=lambda p: new[p])  # the newest, if a retry left another
+            logger.warning(
+                "Windows reported Excel's process as {}, which is not Excel; using EXCEL.EXE "
+                "pid {} that started with this run. {}",
+                reported,
+                pid,
+                hint,
+            )
+            return pid
+        logger.warning(
+            "Could not tell which EXCEL.EXE belongs to this run (Windows reported {}): Stop "
+            "and time-outs may not be able to close it. {}",
+            reported,
+            hint,
+        )
+        return None
 
     def _create_app_with_retry(self) -> xw.App:
         last_error: Exception | None = None
