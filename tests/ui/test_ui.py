@@ -1139,17 +1139,17 @@ def test_email_template_dialog_placeholder_list_inserts_on_click(qtbot):
     qtbot.addWidget(picker)
     groups = list(dict.fromkeys(p.group for p in picker.items()))
     assert groups == ["Dates", "Run", "Files", "Blocks"]
-    today = next(p for p in picker.items() if p.token == "{{ today }}")
+    today = next(p for p in picker.items() if p.token == "{date}")
     assert today.example  # shows what it becomes
 
     dlg.html_edit.moveCursor(dlg.html_edit.textCursor().MoveOperation.End)
     picker.insert(today)
-    assert dlg.result_html().endswith("{{ today }}")
+    assert dlg.result_html().endswith("{date}")
     # Linked to a file: the editor is read-only, so inserting explains instead.
     dlg._file_path = "C:/t.html"
     dlg.keep_linked.setChecked(True)
     picker.insert(today)
-    assert dlg.result_html().endswith("{{ today }}") and "linked" in picker.notice.plain
+    assert dlg.result_html().endswith("{date}") and "linked" in picker.notice.plain
 
 
 def test_help_has_placeholder_guide_and_opens_at_it(qtbot):
@@ -1159,7 +1159,8 @@ def test_help_has_placeholder_guide_and_opens_at_it(qtbot):
     qtbot.addWidget(dlg)
     text = dlg.browser.toPlainText()
     assert "Email placeholders" in text
-    assert "{{ yesterday }}" in text and "07-Oct-2026" in text
+    assert "{yesterday}" in text and "06-Oct-2026" in text
+    assert "{date:dd.mm.yyyy}" in text and "07.10.2026" in text  # your own format
     assert "Daily production report — 07-Oct-2026" in text  # a recipe with its result
 
 
