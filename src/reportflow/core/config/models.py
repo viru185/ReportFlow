@@ -149,6 +149,9 @@ class AppSettings(_Base):
     # 0.17: before each run starts Excel, do what Settings → Fix PI DataLink does (trust PI
     # DataLink, take it off Excel's Disabled Items) for the service account. Off by default.
     auto_fix_pi_datalink: bool = False
+    # 0.17: when a scheduled run fails, email the job's Test recipients (never production);
+    # and once more when it works again. On by default (core/email/alerts.py).
+    failure_alerts: bool = True
 
 
 class SmtpConfig(_Base):

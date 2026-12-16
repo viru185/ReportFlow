@@ -36,7 +36,7 @@ from loguru import logger
 
 from reportflow.core import explain, paths
 from reportflow.core.config.models import AppConfig, JobConfig, stage_label
-from reportflow.core.email import send_report
+from reportflow.core.email import alerts, send_report
 from reportflow.core.email.render import date_context, render_subject
 from reportflow.core.ipc import (
     RunStatus,
@@ -279,6 +279,9 @@ class Launcher:
     ) -> None:
         self.run_store = run_store
         self.get_config = get_config
+        # Failure alerts for runs found interrupted at start-up go out on this thread, so a
+        # slow mail server never holds up the service starting (tests join it).
+        self.recovery_alerts: threading.Thread | None = None
         self._worker_command = worker_command
         self._cv = threading.Condition()
         self._slots: dict[str, _Slot] = {}
@@ -389,6 +392,7 @@ class Launcher:
         with self._cv:
             owned = set(self._slots)
         recovered = 0
+        interrupted: list[RunRecord] = []
         for record in self.run_store.list_by_status(RunStatus.RUNNING):
             if record.run_id in owned:
                 continue
@@ -440,12 +444,35 @@ class Launcher:
                 )
             self.run_store.upsert(record)
             recovered += 1
+            interrupted.append(record)
             logger.warning(
                 "Run {} ({!r}) was cut off by a service stop/restart — recorded as interrupted",
                 record.run_id,
                 record.job_name,
             )
+        if any(r.trigger is RunTrigger.SCHEDULED for r in interrupted):
+            self.recovery_alerts = threading.Thread(
+                target=self._alert_interrupted,
+                args=(interrupted,),
+                name="reportflow-recovery-alerts",
+                daemon=True,
+            )
+            self.recovery_alerts.start()
         return recovered
+
+    def _alert_interrupted(self, records: list[RunRecord]) -> None:
+        try:
+            config = self.get_config()
+        except Exception as e:  # noqa: BLE001
+            logger.error("No failure alerts for interrupted runs — config unreadable: {}", e)
+            return
+        for record in records:
+            job = next(
+                (j for j in config.jobs if j.name.casefold() == record.job_name.casefold()),
+                None,
+            )
+            if job is not None:
+                self._maybe_alert(config, job, record)
 
     # -- the queue ------------------------------------------------------------------
     @staticmethod
@@ -874,6 +901,7 @@ class Launcher:
             logger.info("Run {} email: {}", record.run_id, record.email_note)
         else:
             self._maybe_email(config, job, record, request)
+            self._maybe_alert(config, job, record)
         self._delete_old_reports(job)
 
     def _remember_reports(self, record: RunRecord, result: WorkerResult) -> None:
@@ -946,6 +974,44 @@ class Launcher:
             step.ended = datetime.now().isoformat(timespec="seconds")
             record.steps = [*record.steps, step]
         logger.info("Run {} email: {}", record.run_id, record.email_note)
+        self.run_store.upsert(record)
+
+    def _maybe_alert(self, config: AppConfig, job: JobConfig, record: RunRecord) -> None:
+        """0.17: email the job's TEST recipients when a scheduled run fails, and again when
+        one works after that (rules: ``core/email/alerts.py``). Never fails the run; what
+        was sent becomes a step of the run, so its history shows it."""
+        if not config.app.failure_alerts or record.trigger is not RunTrigger.SCHEDULED:
+            return
+        if not config.smtp.host:
+            return
+        try:
+            streak = alerts.failures_before(self.run_store.list(job.name, limit=200), record)
+            if alerts.should_alert(record, streak):
+                message, envelope = alerts.build_failure_alert(config, job, record)
+                what = alerts.ALERT_STEP
+            elif alerts.should_say_working_again(record, streak):
+                message, envelope = alerts.build_working_again(config, job, record, streak)
+                what = alerts.RECOVERY_STEP
+            else:
+                return
+        except Exception as e:  # noqa: BLE001 — an alert must never fail the run
+            logger.error("Could not prepare the alert for run {}: {}", record.run_id, e)
+            return
+        n = len(envelope)
+        step = RunStep(
+            text=f"{what} to {n} test {'person' if n == 1 else 'people'}",
+            started=datetime.now().isoformat(timespec="seconds"),
+        )
+        try:
+            alerts.send(config, message, envelope)
+            step.state = "ok"
+            logger.info("Run {}: {} sent to {}", record.run_id, what, ", ".join(envelope))
+        except Exception as e:  # noqa: BLE001
+            step.state = "failed"
+            step.note = str(e)
+            logger.error("Run {}: {} failed: {}", record.run_id, what, e)
+        step.ended = datetime.now().isoformat(timespec="seconds")
+        record.steps = [*record.steps, step]
         self.run_store.upsert(record)
 
     @staticmethod

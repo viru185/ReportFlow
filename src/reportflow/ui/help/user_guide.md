@@ -380,6 +380,8 @@ is not a failure. Stopping a run that is still waiting simply takes it out of th
 - **SMTP** — the mail server's host, port, TLS, from-address, username and password. The password
   is stored encrypted on this machine, never in plain text; the eye icon shows it while you type.
   **Test connection** checks the settings against the server without sending an email.
+- **Failure alerts** — on by default: when a scheduled run fails, the job's Test recipients
+  get an email (see [Failure alerts](#failurealerts)).
 - **Support email** — who receives the bundles from "Send logs to support".
 - **Application** — maximum parallel runs, the default time limit, log retention (it drives the
   nightly clean-up), debug logging, and whether to check for updates when the app starts.
@@ -597,6 +599,23 @@ history says so in red — *The report was built, but the email failed* — with
 words (*the mail server refused the sign-in*). It never fails silently, and no pop-up interrupts
 you while a run is live. The job card also shows a small red **Email failed** tag. Fix the settings
 under File → Settings → Email, use **Send test** there, and run the job again.
+
+### Failure alerts {#failurealerts}
+
+Nobody watches a report that runs at 07:00. So when a **scheduled** run fails — failed, timed
+out, crashed, or cut off by a server restart — ReportFlow emails the job's **Test recipients**
+(its Test To, Cc and Bcc):
+
+- **[REPORT FAILED] Action plan — Wed 16 Dec 2026, 07:00** — what happened and what to do, in the same words as
+  the run history, where the run stopped, and its run id.
+- **[WORKING AGAIN] Action plan** — once, when a later scheduled run works again.
+
+Production recipients never get these. Runs started by hand don't send them (you are watching),
+nor do runs someone stopped. The same problem again within a day is not repeated, so a job that
+runs every 15 minutes sends one alert, not dozens; a different problem alerts at once.
+
+Each alert shows in that run's steps (*Emailed a failure alert to 2 test people*). Switch them
+off under File → Settings → Email → **Failure alerts**.
 
 ### Sending logs to the developer {#exportlogs}
 

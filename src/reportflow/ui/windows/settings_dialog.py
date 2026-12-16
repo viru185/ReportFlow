@@ -162,8 +162,17 @@ class SettingsDialog(FormDialog):
         # Recipients
         # Test runs email each job's own Test recipients (a job can't be saved without
         # them), so there is no global "test recipients" fallback any more.
-        rcpt_box = QGroupBox("Support")
+        rcpt_box = QGroupBox("Alerts and support")
         rcpt_form = QFormLayout(rcpt_box)
+        # 0.17: the only switch for failure alerts — who gets them is each job's Test
+        # recipients, so there is nothing else to set.
+        self.failure_alerts = QCheckBox("Email a job's Test recipients when a scheduled run fails")
+        self.failure_alerts.setToolTip(
+            "When a scheduled run fails, the job's Test recipients get one email saying what\n"
+            "happened and what to do, and another when it works again. The same problem is\n"
+            "not repeated within a day. Production recipients never get these."
+        )
+        rcpt_form.addRow("Failure alerts", self.failure_alerts)
         self.dev_recipients = QLineEdit()
         self.dev_recipients.setToolTip(
             "Receives the diagnostic log bundles sent from File → Send logs to support. "
@@ -549,6 +558,7 @@ class SettingsDialog(FormDialog):
         self.check_updates.setChecked(bool(ui_cfg.get("check_updates_on_startup", False)))
         self.debug_logging.setChecked(bool(app_cfg.get("debug_logging", False)))
         self.auto_fix_pi.setChecked(bool(app_cfg.get("auto_fix_pi_datalink", False)))
+        self.failure_alerts.setChecked(bool(app_cfg.get("failure_alerts", True)))
 
         self._app_section_base: dict[str, Any] = app_cfg
         self._ui_section_base: dict[str, Any] = ui_cfg
@@ -819,6 +829,7 @@ class SettingsDialog(FormDialog):
                 "log_retention_days": self.log_retention.value(),
                 "debug_logging": self.debug_logging.isChecked(),
                 "auto_fix_pi_datalink": self.auto_fix_pi.isChecked(),
+                "failure_alerts": self.failure_alerts.isChecked(),
             },
             "ui": {
                 **getattr(self, "_ui_section_base", {}),
