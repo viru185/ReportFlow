@@ -1,5 +1,41 @@
 # What's new in ReportFlow
 
+## 0.17.0
+
+### New
+
+- **Run history in plain words.** Logs on a job card now says what happened and what to do
+  — "Excel couldn't start because nobody was logged on to the server" instead of an error
+  code — with a Learn more link into the guide. Below it: things to check, each step with
+  ✓ ⚠ ✗ and how long it took, and the files and email. The full technical log is still
+  there, folded under **Technical log (for support)**. A failed job's card says why in one line.
+- **Failure alerts.** When a scheduled run fails, the job's **Test recipients** get an email
+  saying what happened and what to do, and another when it works again. Production
+  recipients never get these. On by default; File → Settings → Email.
+- **Any date format, without codes.** In **Insert placeholder**, click **Format…** next to a
+  date: pick the day (today, yesterday, last month, last week…), then a ready format such as
+  2026.12.16 or 16-Dec-2026, or build your own. The same placeholders now work in the file
+  name, the subject and the email body: `{date:dd.mm.yyyy}`, `{month-1}`. A typo such as
+  `{dat}` is pointed out.
+- **Fix PI DataLink automatically before each run** — a tick next to the Fix PI DataLink
+  button (Settings → Service account). Off by default.
+- **The guide is easier to find:** a **Guide** button on the main window, and
+  **? Help for this tab** in a job's editor and in Settings.
+
+### Changed
+
+- The sheet columns are now called **Use in report**, **Email as Excel**, **Email as PDF** and
+  **Hide in Excel**, with an example under the table.
+- The Email tab starts with the subject and the email's content; Cc and Bcc are folded behind
+  **+ Cc** / **+ Bcc** until you need them.
+- Long tooltips wrap instead of running off the screen.
+
+### Fixed
+
+- A sheet with only charts on it no longer fails the run as "empty".
+- A run no longer fails when Windows reports a wrong number for Excel (seen when Excel is set
+  to start as the logged-on user).
+
 ## 0.16.0
 
 ### New

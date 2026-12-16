@@ -278,23 +278,44 @@ automatically.
 > linked file later goes missing, the email is still sent with the default template and the run
 > shows a warning.
 
-## Email placeholders {#placeholders}
+## Placeholders and date formats {#placeholders}
 
-A placeholder is a name in double curly braces — like `{{ today }}` — that ReportFlow replaces
-with the real value when it sends the email. They work in the **email body** and in the job's
-**Subject**: click **{ } Insert placeholder** next to either one to pick from this list, with an
-example of each. The list opens under the button and stays open while you insert several; **Esc**
-or a click anywhere else closes it. Dates are the date the run *started*.
+A placeholder is a name in curly braces — like `{date}` — that ReportFlow replaces with the real
+value when it runs. The same placeholders work in the **output file name** (Output tab), the
+email **Subject** and the email **body**: click **{ } Insert placeholder** next to any of them to
+pick from the list, with an example of each. The list opens under the button and stays open while
+you insert several; **Esc** or a click anywhere else closes it. Dates are the date the run
+*started*.
 
 <!-- placeholders -->
+
+### Another day, your own format
+
+- **Another day:** add or take away in the placeholder's own unit — `{date-1}` is yesterday,
+  `{month-1}` last month, `{week_start-1}` the Monday of last week, `{year+1}` next year.
+- **Your own format:** after a colon, the same format codes as Excel's TEXT() — `{date:dd.mm.yyyy}`
+  gives *16.12.2026*. You don't have to remember them: in **Insert placeholder**, click
+  **Format…** next to a date, choose which day, then a **ready format** (16.12.2026,
+  2026.12.16, 16-Dec-2026, Wednesday, 16 December 2026…) or **Build your own** — order,
+  separator, month as 12 / Dec / December, two- or four-digit year, weekday in front — with a live
+  preview. With the cursor on a placeholder already in the field, the same button changes its
+  format instead of adding another.
+- Codes are not case-sensitive. `mm` straight after `h` (or before `ss`) means minutes, as in
+  Excel. Text in double quotes is kept as written: `{fy:"FY "yyyy-yy}`.
+- In a **file name**, a character Windows doesn't allow (`\ / : * ? " < > |`) becomes `-`; the
+  *Each run creates* card shows the real name.
+
+<!-- date-formats -->
 
 ### Recipes
 
 <!-- recipes -->
 
-> 💡 **Good to know:** spell a placeholder exactly as listed (lower case, with the underscores) —
-> an unknown name comes out empty. Date format codes for `strftime`: `%d` day, `%m` month number,
-> `%b` Oct, `%B` October, `%Y` 2026, `%A` Wednesday, `%H:%M` 06:15.
+> 💡 **Good to know:** a name that isn't a placeholder — a typo like `{dat}` — stays as written,
+> and the field says so: the Subject under it, the Filename in the *Each run creates* card. Check
+> the email body in the template editor's preview. The double-brace placeholders from before 0.17 (`{{ today }}`,
+> `{{ run_date.strftime('%d/%m/%Y') }}`) still work in the subject and body, and give the same
+> text as before.
 
 ## Running jobs {#runs}
 

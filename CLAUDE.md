@@ -64,6 +64,16 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
 
 ## Field-proven gotchas (each cost real debugging — don't regress them)
 
+- **Excel's DCOM identity must be "The launching user" (Mahan, 0.17).** Set to *The interactive
+  user*, scheduled runs fail with `0x8000401A` ("the configured identity is incorrect") when
+  nobody is logged on, and when someone is, Excel starts in THEIR session and xlwings hands back
+  a garbage PID (`pid must be a positive integer (got -1491794384)`). Fixed on the server, not in
+  code: dcomcnfg → Microsoft Excel Application → Identity. The worker only records a PID that is
+  a live EXCEL.EXE (`worker/excel.py`, 939022e); the plain words are in `core/explain.py`, the
+  how-to in the guide's `{#excelidentity}`.
+- **A sheet of charts only is not empty (0.17).** The empty-sheet check counted cells only and
+  failed a GRAPHS sheet; it now counts chart objects and shapes too (5bceeac).
+
 - **PI DataLink returns `#NAME?` under LocalSystem.** It's a *VSTO* add-in using
   Windows-integrated security: it cannot load with no user profile (the account shows as
   `COMPUTERNAME$`). Every PI cell becomes `#NAME?` — **broken, not empty**, which is why an
@@ -351,12 +361,35 @@ Repo: `github.com/viru185/ReportFlow` · Inno AppId `{7F3C6A20-9B4E-4E2A-9C1D-RE
 - **Send test email:** `POST /email/send-test` → `core.email.sender.send_template_test` (sample
   context like the preview, `[TEST]` subject, no attachments). The UI sends on a parentless
   QThread kept in a module set (closing the editor must not destroy a running thread).
-- **Placeholders** come from `core/email/render.py::PLACEHOLDERS` and
-  `core/output_names.py::OUTPUT_NAME_TOKENS`; the picker (`ui/placeholder_picker.py`), the Help
-  tables and the tooltips all read them — add a placeholder there, nowhere else.
+- **Placeholders (0.17): one registry, `core/placeholders.py`** — name, group, value, default
+  format per target (`file` / `text`), presets. `{name}`, `{name±N}` (in the placeholder's unit),
+  `{name:format}` with Excel TEXT() codes. `OUTPUT_NAME_TOKENS` and `render.PLACEHOLDERS` are
+  views of it; the launcher's file names, the email context, the picker
+  (`ui/placeholder_picker.py`: Format… page, ready formats, Build your own, Replace with the
+  cursor on a token), the Help tables and the "Each run creates" card all read it — add a
+  placeholder there, nowhere else. Single-brace tokens in subject/body expand AFTER Jinja; the
+  old `{{ today }}` forms must keep giving byte-identical text (golden test). File names go
+  through `sanitize_file`; `unknown_message` is the one "{dat} isn't a placeholder" sentence.
+- **Plain-language runs (0.17):** `core/explain.py` is the one catalogue that turns an error,
+  warning or email note into `Plain(headline, todo, help, tone, detail)` — rules built from real
+  field strings (tests use them verbatim). Add a rule there for a new known failure, with a
+  `help` anchor that exists in the guide (a test checks every one). Never drop technical text:
+  the run history's folded Technical log shows it all. Steps: `worker/progress.py` records
+  `RunStep`s (`step()` / `warn()` / `end()`), the launcher adds waits and email, `RunRecord.steps`
+  is a JSON column; per-sheet steps fold in `explain.fold_steps`. `explain.last_step` skips the
+  alert steps the service appends after a run.
+- **Failure alerts (0.17):** `core/email/alerts.py` — scheduled runs only, FAILURE_STATUSES,
+  the job's TEST recipients via `resolve_recipients(is_test=True)` (never production), same
+  problem not repeated within 24 h, one "working again". State is only the run history: an
+  alert is a step on the failed run. Interrupted runs found at start-up alert on a thread
+  (`Launcher.recovery_alerts`). Switch: `[app] failure_alerts` (default on).
+- **Tooltips:** a plain tooltip line over 90 characters is shown wrapped by the app filter in
+  `ui/kit/chrome.py`; the widget's own text is untouched (tests compare it).
 - **Help** is `ui/help/user_guide.md` (bundled via `ui.spec` datas). Headings carry ids
-  (`## Schedules {#schedule}`) used by F1 and `#links`; `<!-- placeholders -->`,
-  `<!-- recipes -->`, `<!-- output-tokens -->` are filled at load. `tests/ui/test_help.py`
+  (`## Schedules {#schedule}`) used by F1, "? Help for this tab" (`FormDialog.footer_with_help`),
+  Learn more links and `#links`; `<!-- placeholders -->`, `<!-- recipes -->`,
+  `<!-- output-tokens -->`, `<!-- date-formats -->` are filled at load. Don't write `<job>` in
+  prose: the Markdown renderer takes it for a tag and swallows what follows. `tests/ui/test_help.py`
   guards every anchor and a list of facts the old guide taught — keep both when editing it.
 
 
