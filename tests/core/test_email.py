@@ -188,6 +188,34 @@ def test_subject_placeholders_are_expanded(smtp_server, tmp_path):
     assert msg["Subject"] == "[TEST] R&D report — 07-Oct-2026"  # not HTML-escaped
 
 
+def test_new_placeholders_with_formats_in_subject_and_body(smtp_server, tmp_path):
+    """0.17: {date:yyyy.mm.dd} works in the subject and the body, beside the old Jinja ones."""
+    from datetime import datetime
+
+    from reportflow.core.email.render import date_context
+
+    handler, port = smtp_server
+    template = tmp_path / "body.html"
+    template.write_text(
+        "<p>{{ today }} / {date-1:dd.mm.yyyy} / {month-1:mmmm yyyy} / {job}</p>"
+        "<style>p {margin:0}</style>",
+        encoding="utf-8",
+    )
+    subject = "Report {date:yyyy.mm.dd} — {{ today }}"
+    job = _job().model_copy(update={"subject": subject, "email_template_path": template})
+    ctx = {**_ctx(), **date_context(datetime(2026, 12, 16, 7, 0))}
+
+    send_report(_config(port), job, ctx, [], is_test=True)
+
+    from email import policy
+
+    msg = email.message_from_bytes(handler.envelopes[0][1], policy=policy.default)
+    assert msg["Subject"] == "[TEST] Report 2026.12.16 — 16-Dec-2026"
+    body = msg.get_body(preferencelist=("html",)).get_content()
+    assert "16-Dec-2026 / 15.12.2026 / November 2026 / " in body
+    assert "p {margin:0}" in body  # CSS braces are left alone
+
+
 def test_broken_subject_template_still_sends_as_written():
     from reportflow.core.email.render import render_subject, template_error
 

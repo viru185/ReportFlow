@@ -45,8 +45,14 @@ from PySide6.QtWidgets import (
 )
 
 from reportflow import __about__ as about
-from reportflow.core.email.render import PLACEHOLDERS, render_email, sample_context
+from reportflow.core.email.render import (
+    PLACEHOLDERS,
+    render_email,
+    render_subject,
+    sample_context,
+)
 from reportflow.core.output_names import OUTPUT_NAME_TOKENS, expand_output_name
+from reportflow.core.placeholders import format_moment
 from reportflow.ui.feedback import restore_geometry, save_geometry
 from reportflow.ui.kit import ListWidget
 from reportflow.ui.style import ACCENT_HOVER, BORDER, CARD_BG, TEXT, TEXT_MUTED
@@ -55,23 +61,19 @@ GUIDE_PATH = Path(__file__).resolve().parents[1] / "help" / "user_guide.md"
 EXAMPLE_TIME = datetime(2026, 10, 7, 6, 15)  # stable examples: 07-Oct-2026 06:15
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*(?:\{#([\w-]+)\})?\s*$")
 
+# (for, write, gives) — "gives" is computed from the placeholder registry when left empty.
 _RECIPES = [
-    (
-        "A dated subject",
-        "Daily production report — {{ today }}",
-        "Daily production report — 07-Oct-2026",
-    ),
+    ("A dated subject", "Daily production report — {date}", ""),
+    ("Your own date format", "Report {date:dd.mm.yyyy}", ""),
     (
         "Yesterday's data (a report run in the morning)",
-        "Production for {{ yesterday }} is attached.",
-        "Production for 06-Oct-2026 is attached.",
+        "Production for {yesterday} is attached.",
+        "",
     ),
-    (
-        "A monthly report run on the 1st",
-        "The {{ previous_month }} summary is attached.",
-        "The September 2026 summary is attached.",
-    ),
-    ("Your own date format", "{{ run_date.strftime('%d/%m/%Y') }}", "07/10/2026"),
+    ("A monthly report run on the 1st", "The {month-1} summary is attached.", ""),
+    ("Last month, first to last day", "{month_start-1:dd.mm.yyyy} to {month_end-1:dd.mm.yyyy}", ""),
+    ("Last week", "Week {week-1} ({week_start-1:dd mmm} – {week_end-1:dd mmm})", ""),
+    ("Financial year", '{fy:"FY "yyyy-yy}', ""),
     (
         "Only when the run has warnings",
         "{% if warnings %}Please note {{ warning_count }} warning(s).{% endif %}",
@@ -102,11 +104,29 @@ def placeholder_table(now: datetime = EXAMPLE_TIME) -> str:
     return "\n".join(rows)
 
 
-def recipes_table() -> str:
+def recipes_table(now: datetime = EXAMPLE_TIME) -> str:
+    sample = sample_context(now=now)
     rows = ["| For | Write | Gives |", "|---|---|---|"]
-    rows += [
-        f"| {_cell(what)} | {_code(code)} | {_cell(result)} |" for what, code, result in _RECIPES
-    ]
+    for what, code, result in _RECIPES:
+        gives = result or render_subject(code, sample)
+        rows.append(f"| {_cell(what)} | {_code(code)} | {_cell(gives)} |")
+    return "\n".join(rows)
+
+
+def date_formats_table(now: datetime = EXAMPLE_TIME) -> str:
+    """Every format code, from the registry's own formatter (the Help can't drift)."""
+    codes = [
+        ("yyyy", "year"), ("yy", "year, two digits"), ("m", "month number"),
+        ("mm", "month, two digits"), ("mmm", "month, short name"), ("mmmm", "month name"),
+        ("d", "day"), ("dd", "day, two digits"), ("ddd", "weekday, short"),
+        ("dddd", "weekday"), ("hh", "hour (24-hour)"), ("hh:mm", "hour and minutes"),
+        ("ss", "seconds"), ("h AM/PM", "12-hour clock"), ("ww", "ISO week number"),
+        ('"Q"q', "quarter"), ('"text"', "text in quotes stays as written"),
+    ]  # fmt: skip
+    rows = ["| Code | Example | Means |", "|---|---|---|"]
+    for code, means in codes:
+        example = format_moment(now, code) if code != '"text"' else "text"
+        rows.append(f"| {_code(code)} | {_cell(example)} | {_cell(means)} |")
     return "\n".join(rows)
 
 
@@ -134,6 +154,7 @@ def load_guide(path: Path = GUIDE_PATH) -> tuple[str, list[Section]]:
     text = text.replace("<!-- placeholders -->", placeholder_table())
     text = text.replace("<!-- recipes -->", recipes_table())
     text = text.replace("<!-- output-tokens -->", output_tokens_table())
+    text = text.replace("<!-- date-formats -->", date_formats_table())
     sections: list[Section] = []
     lines: list[str] = []
     in_code = False

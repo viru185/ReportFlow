@@ -15,6 +15,7 @@ from typing import Any
 from jinja2 import Environment, TemplateError, select_autoescape
 
 from reportflow.core import paths
+from reportflow.core import placeholders as ph
 from reportflow.core.config.defaults import DEFAULT_EMAIL_TEMPLATE
 from reportflow.core.config.models import AppConfig, JobConfig, stage_label
 
@@ -25,35 +26,12 @@ _text_env = Environment(autoescape=False, enable_async=False)
 # 07-Oct-2026: unambiguous whichever way round the reader writes dates.
 DATE_FORMAT = "%d-%b-%Y"
 
-# (group, label, placeholder to insert, what it is for). Examples come from sample_context.
+# (group, label, placeholder to insert, what it is for). The simple ones are a view of the
+# placeholder registry (core/placeholders.py) — the same {date}, {job}, … as file names, with
+# formats like {date-1:dd.mm.yyyy}. The older Jinja ones ({{ today }}, …) keep working.
+# Examples come from sample_context.
 PLACEHOLDERS: list[tuple[str, str, str, str]] = [
-    ("Dates", "Today", "{{ today }}", "the run's date"),
-    ("Dates", "Yesterday", "{{ yesterday }}", "the day before — for reports on yesterday's data"),
-    ("Dates", "Date and time", "{{ now }}", "the run's date and time"),
-    ("Dates", "Weekday", "{{ weekday }}", "the run's day of the week"),
-    ("Dates", "Month", "{{ month }}", "the run's month"),
-    ("Dates", "Previous month", "{{ previous_month }}", "last month — for monthly reports"),
-    ("Dates", "Week number", "{{ week_number }}", "the ISO week number"),
-    (
-        "Dates",
-        "Your own date format",
-        "{{ run_date.strftime('%d/%m/%Y') }}",
-        "the run's date in any format (%d day, %m month, %Y year, %b Jan, %A Monday)",
-    ),
-    ("Run", "Job name", "{{ job_name }}", "the job's name"),
-    ("Run", "Status", "{{ status }}", "the run's outcome"),
-    ("Run", "Stage", "{{ stage }}", "Testing or Production"),
-    ("Run", "Started", "{{ started_at }}", "when the run started"),
-    ("Run", "Finished", "{{ finished_at }}", "when the run finished"),
-    ("Run", "Duration (s)", "{{ duration_seconds }}", "how long the run took, in seconds"),
-    ("Run", "Run ID", "{{ run_id }}", "the run's id — handy when reporting a problem"),
-    ("Run", "Host", "{{ hostname }}", "the machine that built the report"),
-    ("Run", "Warning count", "{{ warning_count }}", "how many warnings the run has"),
-    ("Files", "Attachments", '{{ attachments | join(", ") }}', "the attached file names"),
-    ("Files", "Attachment count", "{{ attachment_count }}", "how many files are attached"),
-    ("Files", "Workbooks", '{{ workbooks | join(", ") }}', "the input workbooks"),
-    ("Files", "Sheets", '{{ sheet_names | join(", ") }}', "the included sheets"),
-    ("Files", "Sheet count", "{{ sheet_count }}", "how many sheets are included"),
+    *((s.group, s.label, ph.token(s.name), s.description) for s in ph.specs_for("text")),
     (
         "Blocks",
         "Warnings list",
@@ -87,18 +65,24 @@ def resolve_template(job: JobConfig | None, config: AppConfig) -> str:
 
 
 def render_email(template_source: str, context: dict[str, Any]) -> str:
-    return _env.from_string(template_source).render(**context)
+    """Jinja first, then the {placeholders} (expanded after, so a value is never re-read as
+    template code; HTML-escaped)."""
+    rendered = _env.from_string(template_source).render(**context)
+    return ph.expand_html(rendered, ph.Values.from_context(context))
 
 
 def render_subject(subject: str, context: dict[str, Any]) -> str:
-    """Expand placeholders in a subject line ("Daily report — {{ today }}").
+    """Expand placeholders in a subject line ("Daily report — {date:dd.mm.yyyy}").
 
-    A broken subject template must not cost the email: fall back to the text as written.
+    Jinja ({{ today }}) first, then the {placeholders}. A broken Jinja part must not cost the
+    email: the text is used as written, with its {placeholders} still filled.
     """
+    values = ph.Values.from_context(context)
     try:
-        return " ".join(_text_env.from_string(subject).render(**context).split())
+        text = _text_env.from_string(subject).render(**context)
     except TemplateError:
-        return subject
+        text = subject
+    return " ".join(ph.expand(text, values, "text").split())
 
 
 def template_error(source: str) -> str | None:

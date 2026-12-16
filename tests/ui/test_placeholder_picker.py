@@ -26,7 +26,7 @@ def test_catalogues_come_from_the_single_lists():
     assert [p.token for p in body] == [t for _, _, t, _ in PLACEHOLDERS]
     subject = email_placeholders(subject=True, now=NOW)
     assert all(p.group != "Blocks" for p in subject)  # no HTML blocks in a subject line
-    today = next(p for p in subject if p.token == "{{ today }}")
+    today = next(p for p in subject if p.token == "{date}")
     assert today.example == "07-Oct-2026"
     names = output_name_placeholders(job_name="Sales", now=NOW)
     assert [p.token for p in names] == [t for _, t, _ in OUTPUT_NAME_TOKENS]
@@ -44,14 +44,14 @@ def test_picker_inserts_at_the_cursor_and_stays_open(qtbot):
     )
     qtbot.addWidget(picker)
     picker.show()
-    today = next(p for p in picker.items() if p.token == "{{ today }}")
+    today = next(p for p in picker.items() if p.token == "{date}")
     picker.insert(today)
-    assert field.text() == "Report {{ today }} for you"
+    assert field.text() == "Report {date} for you"
     assert picker.isVisible()  # add the next one straight away
-    assert picker.notice.plain == "Inserted {{ today }} into Subject."
-    month = next(p for p in picker.items() if p.token == "{{ month }}")
+    assert picker.notice.plain == "Inserted {date} into Subject."
+    month = next(p for p in picker.items() if p.token == "{month}")
     picker.insert(month)
-    assert "{{ today }}{{ month }}" in field.text()
+    assert "{date}{month}" in field.text()
 
 
 def test_picker_works_on_a_multi_line_editor(qtbot):
@@ -61,7 +61,7 @@ def test_picker_works_on_a_multi_line_editor(qtbot):
     picker = PlaceholderPicker(editor, email_placeholders(now=NOW), field_name="Email body")
     qtbot.addWidget(picker)
     picker.insert(next(p for p in picker.items() if p.label == "Job name"))
-    assert editor.toPlainText() == "Hello\n{{ job_name }}"
+    assert editor.toPlainText() == "Hello\n{job}"
 
 
 def test_search_filters_and_the_keyboard_inserts(qtbot):
@@ -73,14 +73,10 @@ def test_search_filters_and_the_keyboard_inserts(qtbot):
     qtbot.addWidget(picker)
     picker.show()
     picker.search.setText("month")
-    assert picker.visible_tokens() == [
-        "{{ month }}",
-        "{{ previous_month }}",
-        "{{ run_date.strftime('%d/%m/%Y') }}",  # its description mentions "%m month"
-    ]
+    assert picker.visible_tokens() == ["{month}", "{month_start}", "{month_end}"]
     qtbot.keyClick(picker.search, Qt.Key.Key_Down)
     qtbot.keyClick(picker.search, Qt.Key.Key_Return)
-    assert field.text() == "{{ previous_month }}"
+    assert field.text() == "{month_start}"
     picker.search.setText("zzz")
     assert picker.visible_tokens() == []
 
@@ -108,7 +104,7 @@ def test_editor_fields_have_their_own_pickers(qtbot):
     assert isinstance(dlg.subject_placeholders, PlaceholderButton)
     subject_picker = dlg.subject_placeholders.open_picker()
     qtbot.addWidget(subject_picker)
-    assert "{{ today }}" in [p.token for p in subject_picker.items()]
+    assert "{date}" in [p.token for p in subject_picker.items()]
     assert all(p.group != "Blocks" for p in subject_picker.items())
     assert dlg.subject_placeholders.open_picker() is subject_picker  # one per field
     names_picker = dlg.output_placeholders.open_picker()
