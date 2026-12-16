@@ -2258,7 +2258,14 @@ def test_a_running_card_shows_its_step_and_a_stop_button(qtbot, monkeypatch):
     win = MainWindow(api)
     qtbot.addWidget(win)
     texts = _card_texts(win)
-    assert "Freezing values on 'Problem Points' · 3m 40s" in texts
+    # The clock may tick between building the job and drawing the card: 3m 40s or 41s.
+    assert any(
+        t in texts
+        for t in (
+            "Freezing values on 'Problem Points' · 3m 40s",
+            "Freezing values on 'Problem Points' · 3m 41s",
+        )
+    )
     assert any(t.startswith("running · 4m") for t in texts)
     stop = next(b for b in win.jobs_container.findChildren(QPushButton) if b.text() == "Stop")
     assert stop.property("variant") == "stop"
@@ -2380,3 +2387,58 @@ def test_settings_failure_alerts_are_on_by_default_and_saved_with_the_app_settin
     again = SettingsDialog(Off())
     qtbot.addWidget(again)
     assert not again.failure_alerts.isChecked()
+
+
+def test_email_tab_puts_the_content_first_and_folds_empty_cc_and_bcc(qtbot):
+    """0.17: the template was missed below six recipient boxes; Cc/Bcc fold until wanted."""
+    from reportflow.ui.windows.job_editor import JobEditorDialog
+
+    job = _sample_job_dict()
+    job["prod"] = {"to": ["boss@corp.example.com"], "bcc": ["audit@corp.example.com"]}
+    job["test"] = {"to": ["dev@corp.example.com"]}
+    dlg = JobEditorDialog(FakeApi(), job)
+    qtbot.addWidget(dlg)
+    form = dlg._email_form
+    order = [form.itemAt(i, form.ItemRole.LabelRole) for i in range(form.rowCount())]
+    labels = [item.widget().text() for item in order if item is not None and item.widget()]
+    assert labels[:3] == ["Stage", "Subject", "Email content"]
+    assert form.isRowVisible(dlg.prod_bcc)  # has someone: open
+    assert not form.isRowVisible(dlg.prod_cc) and not form.isRowVisible(dlg.test_cc)
+    assert not dlg._fold_links[dlg.prod_cc].isHidden()
+    assert dlg._fold_links[dlg.prod_bcc].isHidden()
+    dlg._fold_links[dlg.test_cc].click()
+    assert form.isRowVisible(dlg.test_cc)
+    assert dlg._fold_links[dlg.test_cc].isHidden()
+    assert dlg.payload()["test"]["cc"] == []  # folding changes nothing that is saved
+
+
+def test_the_guide_is_in_plain_sight(qtbot, monkeypatch):
+    """0.17: a Guide button on the dashboard and "? Help for this tab" in the editor and
+    Settings, each opening the guide where it helps."""
+    from PySide6.QtWidgets import QDialog
+
+    from reportflow.ui.windows import help_dialog
+    from reportflow.ui.windows.job_editor import JobEditorDialog
+    from reportflow.ui.windows.main_window import MainWindow
+    from reportflow.ui.windows.settings_dialog import SettingsDialog
+
+    opened: list[str | None] = []
+    monkeypatch.setattr(
+        help_dialog.HelpDialog,
+        "__init__",
+        lambda self, parent=None, anchor=None: (opened.append(anchor), QDialog.__init__(self))[1],
+    )
+    monkeypatch.setattr(help_dialog.HelpDialog, "exec", lambda self: 0)
+    window = MainWindow(FakeApi())
+    qtbot.addWidget(window)
+    assert window.guide_btn.text() == "Guide"
+    window.guide_btn.click()
+    editor = JobEditorDialog(FakeApi(), _sample_job_dict())
+    qtbot.addWidget(editor)
+    editor.tabs.setCurrentIndex(3)  # Email
+    editor.tab_help.click()
+    settings = SettingsDialog(FakeApi())
+    qtbot.addWidget(settings)
+    settings.settings_tabs.setCurrentIndex(2)  # Service account
+    settings.tab_help.click()
+    assert opened == [None, "email", "pidatalink"]

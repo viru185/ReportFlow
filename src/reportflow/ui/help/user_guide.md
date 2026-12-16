@@ -3,7 +3,8 @@
 ReportFlow builds your Excel reports for you — it opens the workbook, refreshes its data, saves
 a clean copy and emails it to the right people, on a schedule or with one click.
 
-> 💡 **Tip:** press **F1** anywhere in ReportFlow to open this guide at the part you're looking at.
+> 💡 **Tip:** the **Guide** button on the main window opens this guide; **? Help for this tab**
+> in a job's editor and in Settings — or **F1** anywhere — opens it at the part you're looking at.
 
 ## Quick start {#quickstart}
 
@@ -61,10 +62,16 @@ a job's workbook arrive unticked. For each sheet choose:
 
 | Column | What it does |
 |---|---|
-| **Include** | the sheet is refreshed, checked and frozen |
-| **Excel** | the sheet is in the emailed Excel attachment |
-| **PDF** | the sheet is also exported as a PDF |
-| **Hidden** | kept in the Excel file but hidden (recipients can unhide it); it can still get a PDF |
+| **Use in report** | refreshed, checked and frozen, and kept in the full copy saved to the output folder |
+| **Email as Excel** | in the Excel file attached to the email |
+| **Email as PDF** | exported as a PDF and attached to the email |
+| **Hide in Excel** | in the emailed Excel file but hidden (recipients can unhide it); it can still get a PDF |
+
+*Use in report* decides what ReportFlow works on; *Email as* decides what recipients get. For
+example, a "Raw data" sheet your charts read from: tick **Use in report** so it is refreshed, and
+leave **Email as** off — it is never sent. Or tick **Email as Excel** and **Hide in Excel** to send
+it out of sight, so the charts in the emailed file keep working. (Before 0.17 these columns were
+called *Include*, *Excel*, *PDF* and *Hidden*.)
 
 - Click a column title to tick or untick it for every sheet.
 - At least one included Excel sheet must stay visible.
@@ -85,9 +92,9 @@ a job's workbook arrive unticked. For each sheet choose:
   workbook says *⚠ File not found* and offers **Replace…** and **Try again**. Its sheet choices are
   kept.
 
-### Sheets not included
+### Sheets not used
 
-**Other local sheets** decides what the output copy does with the sheets you didn't include:
+**Sheets not used** decides what the saved copy does with the sheets not ticked in *Use in report*:
 
 - *Remove them from the file* — the smallest file, but it can break charts or defined names that
   pointed at them, so Office may refuse to open the output.
@@ -105,20 +112,20 @@ whole run (the default — nothing is sent) or the others are still sent, with a
 For each workbook ReportFlow copies the latest saved input file into the run's own folder and
 opens that copy (see [Excel files](#advanced)), refreshes external data and Power Query, waits for
 the calculation, optionally freezes formulas to values on the included sheets, exports the PDFs
-using the workbook's own print layout, hides the sheets marked Hidden and saves the output Excel.
+using the workbook's own print layout, hides the sheets marked Hide in Excel and saves the output Excel.
 **Your input files are never modified.**
 
 ### Choose email attachments {#attachments}
 
-- For each included sheet, tick **Excel**, **PDF**, or both. The emailed Excel file
-  contains exactly the Excel-ticked sheets.
-- A full processed Excel copy is always saved locally; **Other local sheets** controls its extra
+- For each sheet used in the report, tick **Email as Excel**, **Email as PDF**, or both. The
+  emailed Excel file contains exactly the *Email as Excel* sheets.
+- A full processed Excel copy is always saved locally; **Sheets not used** controls its extra
   sheets.
 - Untick Excel for every sheet to send only PDFs. If no attachments are selected, the report is
   built locally and no email is sent.
 - Tick **Combine selected sheets into one PDF** to get one PDF per workbook, in the order shown in
   the sheet list. Otherwise each PDF-ticked sheet gets its own PDF.
-- **Hidden** applies to Excel-ticked sheets, and at least one visible Excel sheet is required.
+- **Hide in Excel** applies to *Email as Excel* sheets, and at least one visible Excel sheet is required.
 - Removing other sheets can break references in an Excel attachment when freezing is turned off.
 
 ## Output files {#output}
@@ -185,8 +192,10 @@ remove that time, and **Remove** to delete a whole schedule.
 
 ## Email: recipients and Testing → Production {#email}
 
-Each job has two recipient lists: **Production** and **Test**. *To* is required; *Cc* and *Bcc*
-are optional.
+The Email tab reads top to bottom: **Stage**, **Subject**, **Email content** (which template the
+email uses, and **Edit email template…**), then the two recipient lists, **Production** and
+**Test**. *To* is required; *Cc* and *Bcc* are optional and stay folded until you click
+**+ Cc** or **+ Bcc** — a list that already has someone in its Cc or Bcc shows them open.
 
 - Each box holds addresses and [email groups](#groups) as chips. Start typing to see suggestions
   — every group and every address the app already knows, with what you typed in bold. The first
@@ -537,7 +546,7 @@ changing at the end). If the run instead ends as *Timed out*, raise the **Time l
 
 **"Cannot be opened" report.** If a delivered report trips Office's "Office has detected a problem
 with this file", the sheet-removal step probably broke a chart or defined name that pointed at a
-removed sheet. Switch that workbook's **Other local sheets** to *Keep them, hidden* (General tab) —
+removed sheet. Switch that workbook's **Sheets not used** to *Keep them, hidden* (General tab) —
 the file will always open. If the *input* file shows the same message when you open it by hand, it
 carries a Mark-of-the-Web from being downloaded: right-click → Properties → **Unblock** (or add its
 folder as a Trusted Location). ReportFlow still builds reports from it because the service opens

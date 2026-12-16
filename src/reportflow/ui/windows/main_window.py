@@ -145,7 +145,12 @@ class MainWindow(QMainWindow):
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
         self.refresh()
-        QTimer.singleShot(800, self._whats_new_after_update)
+        # The window's own timer, stopped when it closes: a window closed within the delay
+        # must not pop "What's new" up afterwards (it did, in the tests, over later windows).
+        self._whats_new_timer = QTimer(self)
+        self._whats_new_timer.setSingleShot(True)
+        self._whats_new_timer.timeout.connect(self._whats_new_after_update)
+        self._whats_new_timer.start(800)
         QTimer.singleShot(1500, self._startup_update_check)
 
     # -- construction ------------------------------------------------------------
@@ -227,6 +232,14 @@ class MainWindow(QMainWindow):
             size=0,
         )
         refresh_btn.clicked.connect(self.refresh)
+        # 0.17: the guide in plain sight — "Help" in the menu bar went unnoticed.
+        self.guide_btn = Button("Guide", icon=asset_icon("book.svg"))
+        self.guide_btn.setToolTip(
+            "The user guide: how to set up a job, read its runs, and fix\n"
+            "common problems (F1 opens it too)."
+        )
+        self.guide_btn.clicked.connect(self._open_help)
+        header.addWidget(self.guide_btn)
         header.addWidget(new_btn)
         header.addWidget(refresh_btn)
         header.addSpacing(8)
@@ -1009,6 +1022,7 @@ class MainWindow(QMainWindow):
         dialog.open()  # window-modal, but no nested event loop at startup
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self._whats_new_timer.stop()
         save_geometry(self, "main_window")  # reopen where the user left it
         super().closeEvent(event)
 
