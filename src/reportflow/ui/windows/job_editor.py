@@ -105,14 +105,21 @@ from reportflow.ui.windows.workbook_panel import (
 
 # Sheet table columns.
 _COL_NAME, _COL_INCLUDE, _COL_EXCEL, _COL_PDF, _COL_HIDDEN = range(5)
-# The tick columns: short titles, so all four share one narrow width and the ticks sit at even
-# gaps. Each sized to its own title ("Excel attachment" 117 px, "PDF" 43 px at 150 %) they
-# drifted; the full meaning is in each title's tooltip.
+# The tick columns: two short lines each, so all four share one narrow width and the ticks sit
+# at even gaps (each sized to its own title they drifted, 0.14.1). 0.17: plain words — users
+# (and the owner) mixed up "Include" and "Excel"; the full meaning is in each tooltip.
 _CHECK_COLUMNS = {
-    _COL_INCLUDE: ("Include", "The sheet is refreshed, checked and frozen."),
-    _COL_EXCEL: ("Excel", "The sheet is in the emailed Excel attachment."),
-    _COL_PDF: ("PDF", "The sheet is exported to the emailed PDF."),
-    _COL_HIDDEN: ("Hidden", "Kept in the Excel attachment but hidden (recipients can unhide it)."),
+    _COL_INCLUDE: (
+        "Use in\nreport",
+        "Refreshed, checked and frozen, and kept in the full copy saved to the output folder.",
+    ),
+    _COL_EXCEL: ("Email as\nExcel", "In the Excel file attached to the email."),
+    _COL_PDF: ("Email as\nPDF", "Exported as a PDF and attached to the email."),
+    _COL_HIDDEN: (
+        "Hide in\nExcel",
+        "In the emailed Excel file but hidden — recipients can unhide it. For data the "
+        "charts need.",
+    ),
 }
 
 # What the output copy does with the sheets that are NOT included (stored per workbook).
@@ -409,12 +416,20 @@ class JobEditorDialog(FormDialog):
         header.sectionClicked.connect(self._toggle_column)
         self.sheets.itemChanged.connect(self._on_sheet_item_changed)
         self.sheets.setToolTip(
-            "\n".join(f"{title}: {tip}" for title, tip in _CHECK_COLUMNS.values())
+            "\n".join(
+                f"{title.replace(chr(10), ' ')}: {tip}" for title, tip in _CHECK_COLUMNS.values()
+            )
         )
+        # 0.17: the two kinds of tick in plain words, with the case that confuses people.
         sheets_hint = QLabel(
-            "Include sheets to process, then choose their Excel and PDF attachments. "
-            "A full Excel copy is saved locally. Click a column heading to select all."
+            "<b>Use in report</b> — refreshed and kept in the full copy saved to the output "
+            "folder. <b>Email as</b> — what recipients get.<br>"
+            "Example: “Raw data” feeds your charts. Tick <i>Use in report</i> so it is "
+            "refreshed; leave <i>Email as</i> off and it is never sent — or tick <i>Email as "
+            "Excel</i> and <i>Hide in Excel</i> to send it out of sight."
         )
+        sheets_hint.setObjectName("sheetsHint")
+        sheets_hint.setTextFormat(Qt.TextFormat.RichText)
         sheets_hint.setProperty("muted", True)
         sheets_hint.setWordWrap(True)
         # What the output copy does with the sheets you did NOT include. One choice covers
@@ -424,8 +439,8 @@ class JobEditorDialog(FormDialog):
             self.nonselected_mode.addItem(label, key)
         self.nonselected_mode.currentIndexChanged.connect(lambda *_: self._store_current())
         self.nonselected_mode.setToolTip(
-            "What the OUTPUT copy does with the sheets you did not include (the source is "
-            "never modified):\n"
+            "What the saved copy does with the sheets not ticked in Use in report (the source "
+            "is never modified):\n"
             "• Remove — delete them for a smaller file (can break charts/defined names that "
             "referenced them, so Office may refuse to open the output).\n"
             "• Keep, hidden — keep every sheet but make the extra ones very-hidden; "
@@ -455,7 +470,7 @@ class JobEditorDialog(FormDialog):
         details_col.addWidget(self.sheets)
         details_col.addWidget(sheets_hint)
         options_form = QFormLayout()
-        options_form.addRow("Other local sheets", self.nonselected_mode)
+        options_form.addRow("Sheets not used", self.nonselected_mode)
         options_form.addRow("PDF output", self.combine_pdf)
         space_layout(options_form, margin=0)
         details_col.addLayout(options_form)
@@ -637,35 +652,59 @@ class JobEditorDialog(FormDialog):
             addresses=self._known_addresses,
             notice=self.test_notice,
         )
-        edit_template = Button("Edit email template…")
-        edit_template.setToolTip(
-            "Author the email body in-app (simple text or HTML) with a live preview."
+        # 0.17: the email's content is a card up top — below six recipient boxes it was
+        # missed by people setting up their first job.
+        self.edit_template = Button("Edit email template…")
+        self.edit_template.setToolTip(
+            "Write the email's text in the app (simple text or HTML), with a live preview."
         )
-        edit_template.clicked.connect(self._edit_template)
+        self.edit_template.clicked.connect(self._edit_template)
         self.template_status = QLabel("Using the default template.")
-        self.template_status.setProperty("muted", True)
-        tpl_row = QHBoxLayout()
-        tpl_row.addWidget(edit_template)
-        tpl_row.addWidget(self.template_status)
-        tpl_row.addStretch()
+        self.template_status.setWordWrap(True)
+        content_hint = QLabel(
+            "What recipients read above the attachments. Placeholders such as {date} work here too."
+        )
+        content_hint.setProperty("muted", True)
+        content_hint.setWordWrap(True)
+        self.content_card = QFrame()
+        self.content_card.setObjectName("emailContent")
+        self.content_card.setProperty("card", True)
+        card_lay = QHBoxLayout(self.content_card)
+        card_lay.setContentsMargins(14, 10, 14, 10)
+        card_lay.setSpacing(12)
+        card_text = QVBoxLayout()
+        card_text.setSpacing(2)
+        card_text.addWidget(self.template_status)
+        card_text.addWidget(content_hint)
+        card_lay.addLayout(card_text, 1)
+        card_lay.addWidget(self.edit_template, 0, Qt.AlignmentFlag.AlignVCenter)
         subject_col = QVBoxLayout()
         subject_col.setSpacing(4)
         subject_col.addLayout(subject_row)
         subject_col.addWidget(self.subject_warning)
-        email_form.addRow("Subject", subject_col)
         email_form.addRow("Stage", self.stage)
+        email_form.addRow("Subject", subject_col)
+        email_form.addRow("Email content", self.content_card)
+        self._email_form = email_form
+        # Cc and Bcc fold away until wanted ("+ Cc", "+ Bcc"), and open by themselves when
+        # they have anyone in them — the tab fits without scrolling.
+        self._fold_links: dict[RecipientField, Button] = {}
+        self._fold_rows: list[tuple[QWidget, list[RecipientField]]] = []
         email_form.addRow(section_title("Production recipients"))
-        email_form.addRow("Production: To", self.prod_to)
-        email_form.addRow("Production: Cc (optional)", self.prod_cc)
-        email_form.addRow("Production: Bcc (optional)", self.prod_bcc)
-        email_form.addRow("", self.prod_notice)
+        email_form.addRow("To", self.prod_to)
+        email_form.addRow("Cc", self.prod_cc)
+        email_form.addRow("Bcc", self.prod_bcc)
+        email_form.addRow(
+            "", self._fold_row([("Cc", self.prod_cc), ("Bcc", self.prod_bcc)], self.prod_notice)
+        )
         email_form.addRow(section_title("Test recipients"))
-        email_form.addRow("Test: To", self.test_to)
-        email_form.addRow("Test: Cc (optional)", self.test_cc)
-        email_form.addRow("Test: Bcc (optional)", self.test_bcc)
-        email_form.addRow("", self.test_notice)
-        email_form.addRow(section_title("Email content"))
-        email_form.addRow("Body", tpl_row)
+        email_form.addRow("To", self.test_to)
+        email_form.addRow("Cc", self.test_cc)
+        email_form.addRow("Bcc", self.test_bcc)
+        email_form.addRow(
+            "", self._fold_row([("Cc", self.test_cc), ("Bcc", self.test_bcc)], self.test_notice)
+        )
+        self._sync_folds()
         # ---- Advanced tab ----
         advanced_tab = QWidget()
         adv_form = QFormLayout(advanced_tab)
@@ -816,7 +855,7 @@ class JobEditorDialog(FormDialog):
         buttons.accepted.connect(self._on_save)
         buttons.rejected.connect(self.reject)
         outer.addWidget(self.tabs)
-        outer.addWidget(buttons)
+        outer.addLayout(self.footer_with_help(buttons))
         space_layout(outer)
         self._refresh_workbook_chrome()
 
@@ -1604,6 +1643,41 @@ class JobEditorDialog(FormDialog):
     def save_form(self) -> None:
         self._on_save()
 
+    def _fold_row(self, fields: list[tuple[str, RecipientField]], notice: QWidget) -> QWidget:
+        """The "+ Cc  + Bcc" links, on the line the set's notice keeps for itself."""
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        for name, box in fields:
+            link = Button(f"+ {name}", small=True, variant="quiet")
+            link.setObjectName(f"add{name}")
+            link.setToolTip(f"Add {name} recipients")
+            link.clicked.connect(lambda _=False, f=box: self._unfold(f, focus=True))
+            box.changed.connect(self._sync_folds)
+            self._fold_links[box] = link
+            lay.addWidget(link)
+        lay.addWidget(notice, 1)
+        self._fold_rows.append((row, [box for _name, box in fields]))
+        return row
+
+    def _unfold(self, box: RecipientField, *, focus: bool = False) -> None:
+        box.setProperty("unfolded", True)
+        self._sync_folds()
+        if focus:
+            box.edit.setFocus()
+
+    def _sync_folds(self) -> None:
+        """A Cc/Bcc row shows once it has anyone in it, or once its "+" was clicked."""
+        form = getattr(self, "_email_form", None)
+        if form is None:
+            return
+        for _row, fields in self._fold_rows:
+            for box in fields:
+                shown = bool(box.property("unfolded")) or not box.is_empty()
+                form.setRowVisible(box, shown)
+                self._fold_links[box].setVisible(not shown)
+
     def _recipient_boxes(self) -> list[RecipientField]:
         return [
             self.prod_to,
@@ -1766,3 +1840,4 @@ class JobEditorDialog(FormDialog):
         self.test_to.set_entries(field_entries(test, "to"))
         self.test_cc.set_entries(field_entries(test, "cc"))
         self.test_bcc.set_entries(field_entries(test, "bcc"))
+        self._sync_folds()  # Cc/Bcc with anyone in them open by themselves

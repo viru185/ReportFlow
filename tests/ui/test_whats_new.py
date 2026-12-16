@@ -113,3 +113,18 @@ def test_without_the_service_it_waits_for_the_next_start(qtbot, monkeypatch):
     assert window.findChild(WhatsNewDialog) is None
     assert recall(SEEN_KEY) is None  # nothing recorded: it can still show next time
     remember(SEEN_KEY, None)
+
+
+def test_a_window_closed_early_never_pops_it_up_later(qtbot, monkeypatch):
+    """A closed window's pending check fired during later tests and left a modal What's new
+    over them (the flaky re-read test in test_workbooks.py)."""
+    from reportflow.ui.windows.main_window import MainWindow
+
+    monkeypatch.setattr(whats_new_dialog, "should_show_after_update", lambda **_k: True)
+    window = MainWindow(FakeApi())
+    qtbot.addWidget(window)
+    assert window._whats_new_timer.isActive()
+    window.close()
+    assert not window._whats_new_timer.isActive()
+    qtbot.wait(900)
+    assert window.findChild(WhatsNewDialog) is None

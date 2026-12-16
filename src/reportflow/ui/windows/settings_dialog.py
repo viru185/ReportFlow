@@ -341,7 +341,7 @@ class SettingsDialog(FormDialog):
             space_layout(page_layout)
             self.settings_tabs.addTab(scroll_page(page), title)
         layout.addWidget(self.settings_tabs)
-        layout.addWidget(buttons)
+        layout.addLayout(self.footer_with_help(buttons))
         space_layout(layout)
 
     def _build_email_groups(self) -> QGroupBox:

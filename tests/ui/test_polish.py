@@ -100,14 +100,14 @@ def test_the_tick_columns_are_evenly_spaced_and_compact(qtbot, themed_app):
     table = dialog.sheets
     header = table.horizontalHeader()
     titles = [table.horizontalHeaderItem(c).text() for c in range(1, 5)]
-    assert titles == ["Include", "Excel", "PDF", "Hidden"]
+    assert titles == ["Use in\nreport", "Email as\nExcel", "Email as\nPDF", "Hide in\nExcel"]
     widths = {header.sectionSize(c) for c in range(1, 5)}
     assert len(widths) == 1  # one width: the ticks are evenly spaced
     assert widths.pop() == max(header.sectionSizeHint(c) for c in range(1, 5))  # compact
     centres = [table.visualRect(table.model().index(0, c)).center().x() for c in range(1, 5)]
     gaps = {b - a for a, b in zip(centres, centres[1:], strict=False)}
     assert len(gaps) == 1
-    assert "emailed Excel attachment" in table.horizontalHeaderItem(2).toolTip()
+    assert "Excel file attached to the email" in table.horizontalHeaderItem(2).toolTip()
     assert table.horizontalScrollBar().maximum() == 0
 
 
@@ -363,3 +363,34 @@ def test_job_card_context_menu_uses_existing_actions_and_defers_refresh(qtbot, m
     edit.trigger()
     menu.close()
     assert edits == ["daily"]
+
+
+def test_a_long_one_line_tooltip_is_shown_wrapped(qtbot, themed_app):
+    """0.17: Qt shows a plain tooltip on one line — a long one ran off the screen (the
+    Subject field's did). Shown as wrapping rich text; the widget's text is unchanged."""
+    from PySide6.QtCore import QEvent, QPoint
+    from PySide6.QtGui import QHelpEvent
+    from PySide6.QtWidgets import QLineEdit, QToolTip
+
+    from reportflow.ui.kit.chrome import WRAP_AFTER, wrapped_tooltip
+
+    assert wrapped_tooltip("Short and sweet.") is None
+    assert wrapped_tooltip("<b>rich</b> " + "x" * 200) is None  # Qt wraps rich text itself
+    assert wrapped_tooltip("line one\nline two") is None
+    long = "Email subject; Testing-stage runs start with [TEST]. " * 4
+    assert len(long) > WRAP_AFTER
+    wrapped = wrapped_tooltip(long + "\na < b", 7)
+    assert wrapped is not None and 'width="448"' in wrapped
+    assert wrapped.endswith(long + "<br>a &lt; b</td></tr></table>")
+
+    field = QLineEdit()
+    field.setToolTip(long)
+    qtbot.addWidget(field)
+    field.show()
+    qtbot.waitExposed(field)
+    themed_app.sendEvent(
+        field, QHelpEvent(QEvent.Type.ToolTip, QPoint(5, 5), field.mapToGlobal(QPoint(5, 5)))
+    )
+    assert QToolTip.isVisible() and "<td>Email subject" in QToolTip.text()
+    assert field.toolTip() == long
+    QToolTip.hideText()

@@ -34,6 +34,7 @@ from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShort
 from PySide6.QtWidgets import (
     QBoxLayout,
     QDialog,
+    QDialogButtonBox,
     QFormLayout,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -579,6 +580,22 @@ class FormDialog(QDialog):
         from reportflow.ui.windows.help_dialog import HelpDialog
 
         HelpDialog(self, anchor=self.help_anchor()).exec()
+
+    def footer_with_help(self, buttons: QDialogButtonBox) -> QHBoxLayout:
+        """0.17: Save/Cancel on the right, "? Help for this tab" on the left — the guide at
+        the open tab's section. F1 did the same, but nobody knew. Sets ``self.tab_help``."""
+        self.tab_help = Button("?  Help for this tab", variant="quiet")
+        self.tab_help.setObjectName("tabHelp")
+        self.tab_help.setToolTip(
+            "Open the user guide at the part about this tab (F1 does the same)."
+        )
+        self.tab_help.clicked.connect(self.open_help)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.tab_help)
+        row.addStretch(1)
+        row.addWidget(buttons)
+        return row
 
     def keyPressEvent(self, event: Any) -> None:
         # Enter in a single-line field must never press Save (or anything else).
