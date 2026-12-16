@@ -1029,22 +1029,26 @@ def test_main_window_export_logs_cancel_aborts(qtbot, monkeypatch):
     assert api.exported is False  # cancelling the note prompt aborts the export
 
 
-def test_run_history_email_failure_shows_inline_banner(qtbot):
-    """A failed report email surfaces as an inline banner — never a modal that pops during
-    live polling."""
+def test_run_history_says_a_failed_email_plainly(qtbot):
+    """0.17: a failed report email is the card's headline (red), with what to do — the
+    0.16 banner said the same in technical words."""
     from reportflow.ui.windows.log_view import RunHistoryDialog
 
-    dlg = RunHistoryDialog(FakeApi(runs=[]), "daily")
+    runs = [
+        {
+            "run_id": "rF",
+            "status": "success",
+            "started_at": "2026-12-16T10:39:00",
+            "email_note": "failed: [Errno 11001] getaddrinfo failed",
+        }
+    ]
+    dlg = RunHistoryDialog(FakeApi(runs=runs), "daily")
     qtbot.addWidget(dlg)
-
-    failed = {"run_id": "rF", "status": "success", "email_note": "failed: connection refused"}
-    dlg._maybe_flag_email(failed)
-    assert dlg.email_banner.isHidden() is False
-    assert "failed" in dlg.email_banner.text()
-
-    ok = {"run_id": "rG", "status": "success", "email_note": "sent to 1 recipient(s)"}
-    dlg._maybe_flag_email(ok)
-    assert dlg.email_banner.isHidden() is True
+    dlg._show_selected()
+    assert "the email failed" in dlg.headline.text()
+    assert dlg.card.property("tone") == "error"
+    assert "Send test" in dlg.todo.text()
+    assert "getaddrinfo" in dlg.details.text()  # the technical text is still there
 
 
 def test_run_history_shows_warnings(qtbot):

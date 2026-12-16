@@ -39,7 +39,7 @@ from reportflow.ui.api_client import ApiClient, ApiError
 from reportflow.ui.assets import asset_icon, logo_pixmap
 from reportflow.ui.feedback import restore_geometry, save_geometry, toast
 from reportflow.ui.fs_util import reveal, save_start_path
-from reportflow.ui.kit import Button, IconButton, Menu, Reorder, ScrollArea, Tag
+from reportflow.ui.kit import Button, ElidedLabel, IconButton, Menu, Reorder, ScrollArea, Tag
 from reportflow.ui.schedule_compile import ago_text, describe, friendly_time
 from reportflow.ui.style import (
     card_frame,
@@ -171,7 +171,13 @@ class MainWindow(QMainWindow):
 
         # Logs — everything diagnostics-related in one place.
         logs_menu = bar.addMenu("&Logs")
-        logs_menu.addAction("Application logs…", self._open_app_logs)
+        app_logs = logs_menu.addAction("Application logs (technical)…", self._open_app_logs)
+        # 0.17: most people want a job's own history, which says what happened plainly.
+        app_logs.setToolTip(
+            "The service's and the app's own logs, for support. To see what a job's runs did, "
+            "in plain words, use Logs on the job's card (⋯)."
+        )
+        logs_menu.setToolTipsVisible(True)
         logs_menu.addSeparator()
         logs_menu.addAction("Export logs to zip…", self._export_logs)
         logs_menu.addAction("Send logs to support…", self._send_support_logs)
@@ -489,6 +495,15 @@ class MainWindow(QMainWindow):
         detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         detail.setProperty("muted", True)
         info.addWidget(detail)
+        headline = job.get("last_headline")
+        if not running and headline and last_status in FAILURE_STATUSES:
+            # 0.17: why it failed, in the run history's words — the full story is in Logs.
+            why = ElidedLabel(str(headline), mode=Qt.TextElideMode.ElideRight, max_hint=2000)
+            why.setObjectName("jobWhy")
+            why.setProperty("tone", "danger")
+            todo = job.get("last_todo") or ""
+            why.setToolTip(f"{headline}\n\n{todo}\n\nLogs (⋯) has what happened, step by step.")
+            info.addWidget(why)
         lay.addLayout(info, 1)
         if running:
             # Elapsed time rides the dashboard's existing refresh timer.

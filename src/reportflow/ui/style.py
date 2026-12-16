@@ -800,6 +800,42 @@ QLabel[tone="warning"] {{
 QLabel[tone="danger"] {{
     color: {ERROR};
 }}
+QLabel[tone="info"] {{
+    color: {INFO};
+}}
+/* -- run history (ui/windows/log_view.py, 0.17): the "What happened" card -- */
+QFrame#runStory {{
+    background: {CARD_BG};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+}}
+QFrame#runStory[tone="error"] {{
+    border-left: 3px solid {ERROR};
+}}
+QFrame#runStory[tone="warning"] {{
+    border-left: 3px solid {WARNING};
+}}
+QFrame#runStory[tone="success"] {{
+    border-left: 3px solid {SUCCESS};
+}}
+QFrame#runStory[tone="info"] {{
+    border-left: 3px solid {INFO_BORDER};
+}}
+QLabel#runHeadline {{
+    font-size: 15px;
+    font-weight: 700;
+}}
+QLabel#runWhen {{
+    font-weight: 600;
+}}
+QLabel#stepMark {{
+    font-weight: 700;
+    min-width: 14px;
+}}
+QListWidget#runList::item {{
+    margin: 1px 0;
+    padding: 0;
+}}
 QLabel[size="title"] {{
     font-size: 15px;
     font-weight: 700;

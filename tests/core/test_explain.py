@@ -232,3 +232,15 @@ def test_per_sheet_steps_fold_and_read_in_the_past_tense():
     assert explain.step_label(folded[1]["text"], "ok") == "Froze values on 40 sheets"
     assert explain.step_label("Refreshing data", "failed") == "Refreshing data"
     assert explain.step_label("Waiting: same workbook as 'A' (a.xlsx)", "ok").startswith("Waited:")
+
+
+def test_every_learn_more_link_has_a_guide_section():
+    from pathlib import Path
+
+    import reportflow.ui
+
+    guide = (Path(reportflow.ui.__file__).parent / "help" / "user_guide.md").read_text("utf-8")
+    anchors = {rule.help for rule in (*explain._FAILURES, *explain._WARNINGS) if rule.help}
+    anchors |= {"logs", "stop", "advanced", "attachments", "email", "emailalerts"}
+    missing = sorted(a for a in anchors if "{#" + a + "}" not in guide)
+    assert not missing, missing
