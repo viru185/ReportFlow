@@ -89,6 +89,21 @@ class WorkerRequest(_IpcBase):
     log_path: Path
 
 
+StepState = Literal["running", "ok", "warning", "failed", "stopped"]
+
+
+class RunStep(_IpcBase):
+    """One step of a run, for the run history's ✓ ⚠ ✗ list (0.17). Written by the worker
+    (progress.json and result.json) and by the service (waiting, emailing)."""
+
+    text: str  # what the step does, e.g. "Refreshing data" (shown in past tense when done)
+    started: str  # ISO-8601
+    ended: str | None = None
+    state: StepState = "running"
+    note: str = ""  # why it warned or failed (technical text; the history explains it)
+    count: int = 1  # several steps folded into one ("Froze values on 40 sheets")
+
+
 class WorkerResult(_IpcBase):
     run_id: str
     status: RunStatus
@@ -114,6 +129,9 @@ class WorkerResult(_IpcBase):
     # Cleanup accounting so we can prove no ghost EXCEL.EXE was left behind.
     excel_pid: int | None = None
     excel_pid_reaped: bool = False
+
+    # 0.17: what the run did, step by step (the run history's ✓ ⚠ ✗ list).
+    steps: list[RunStep] = Field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -141,6 +159,7 @@ class WorkerProgress(_IpcBase):
     workbook: str | None = None  # file name of the workbook being built
     worker: ProcessRef | None = None
     excels: list[ProcessRef] = Field(default_factory=list)  # a COM retry starts a new one
+    steps: list[RunStep] = Field(default_factory=list)  # 0.17: every step so far
 
 
 def progress_path(result_path: Path) -> Path:

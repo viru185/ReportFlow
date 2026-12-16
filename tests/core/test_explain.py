@@ -1,0 +1,234 @@
+"""0.17: the plain-language catalogue — real field texts (HIL, Mahan) in, plain words out."""
+
+from __future__ import annotations
+
+import pytest
+
+from reportflow.core import explain
+
+# Error summaries exactly as the field run histories recorded them.
+MAHAN_DCOM = (
+    "could not start Excel after 3 attempts: (-2146959334, 'The server process could not be "
+    "started because the configured identity is incorrect. Check the username and password.', "
+    "None, None)"
+)
+MAHAN_PID = "pid must be a positive integer (got -1491794384)"
+MAHAN_EMPTY = (
+    "sheet 'GRAPHS' came out EMPTY after refresh — the data source produced nothing. Check the "
+    "worker log's COM add-in list and whether the service account has access to the data "
+    "source (e.g. PI)."
+)
+HIL_VISIBLE = (
+    "(-2147352567, 'Exception occurred.', (0, 'Microsoft Excel', 'Unable to set the Visible "
+    "property of the Worksheet class', 'xlmain11.chm', 0, -2146827284), None)"
+)
+
+
+@pytest.mark.parametrize(
+    ("error", "says", "anchor"),
+    [
+        (MAHAN_DCOM, "nobody was logged on", "excelidentity"),
+        (MAHAN_PID, "another Windows session", "excelidentity"),
+        (MAHAN_EMPTY, "Sheet “GRAPHS” came out empty", "pidatalink-fails"),
+        (HIL_VISIBLE, "wouldn't show or hide", "attachments"),
+        (
+            "PI DataLink is required but Excel has switched it off for HIL\\svc (its Disabled "
+            "Items list, after an Excel crash). Open Settings → Service account → Fix PI "
+            "DataLink, then run again.",
+            "switched off in Excel",
+            "pidatalink",
+        ),
+        (
+            "selected sheet(s) contain Excel error cells: 'Data' (4 cell(s): #NAME?). #NAME? "
+            "means an add-in such as PI DataLink did not load",
+            "#NAME?",
+            "pidatalink-fails",
+        ),
+        (
+            "selected sheet(s) contain Excel error cells: 'Data' (4 cell(s): #REF!).",
+            "error cells",
+            "advanced",
+        ),
+        (
+            "selected sheet(s) not found in workbook: ['Old'] (available: ['New'])",
+            "isn't in the workbook any more: 'Old'",
+            "jobs",
+        ),
+        (r"workbook template not found: \\srv\share\a.xlsx", r"\\srv\share\a.xlsx", "jobs"),
+        (
+            "could not read a.xlsx — it may be being saved or locked by another program: x",
+            "a.xlsx was locked",
+            "runs",
+        ),
+        ("worker produced no result (crashed)", "stopped unexpectedly", "exportlogs"),
+        ("output files have the same path: x; choose distinct output names", "same name", "output"),
+    ],
+)
+def test_known_failures_are_said_plainly(error, says, anchor):
+    plain = explain.failure(error)
+    assert says in plain.headline
+    assert plain.help == anchor
+    assert plain.todo  # every known failure says what to do
+    assert not plain.detail
+
+
+def test_a_failed_workbook_is_named():
+    plain = explain.failure(f"Action plan.xlsx: {MAHAN_EMPTY}")
+    assert plain.headline.startswith("Action plan.xlsx: Sheet “GRAPHS” came out empty")
+
+
+def test_unknown_text_falls_back_to_the_step_and_keeps_the_first_line():
+    plain = explain.failure("Something odd happened\nTraceback ...", step="Refreshing data")
+    assert plain.headline == "ReportFlow stopped while refreshing data."
+    assert plain.detail == "Something odd happened"
+    assert "Export logs" in plain.todo
+
+
+def test_microsoft_add_ins_are_noise_but_pi_is_not():
+    noise = "add-in 'Microsoft Power Map for Excel' did not connect — automatic data refresh"
+    assert explain.warning(noise) is None
+    assert explain.warning("add-in 'Inquire' did not connect — x") is None
+    pi = explain.warning("add-in 'PI DataLink' did not connect — automatic data refresh may")
+    assert pi is not None and "PI DataLink didn't start" in pi.headline
+
+
+def test_error_cells_delivered_anyway():
+    plain = explain.warning("sheet 'Detailed report': 27 error cell(s) (#REF!) — delivered anyway")
+    assert plain is not None
+    assert (
+        plain.headline == "27 cells on “Detailed report” show Excel errors (#REF!) — sent anyway."
+    )
+    one = explain.warning("sheet 'X': 1 error cell(s) (#DIV/0!) — delivered anyway")
+    assert one is not None and one.headline.startswith("1 cell on “X” shows")
+
+
+def test_warnings_drop_noise_and_repeat_nothing():
+    plain = explain.warnings(
+        [
+            "add-in 'Microsoft Data Streamer for Excel' did not connect — x",
+            "add-in 'PI DataLink' did not connect — x",
+            "add-in 'PI DataLink' did not connect — x",
+            "something new the catalogue doesn't know",
+        ]
+    )
+    assert [p.headline for p in plain] == [
+        "PI DataLink didn't start, so PI cells may show old values.",
+        "something new the catalogue doesn't know",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("note", "says", "tone"),
+    [
+        ("sent to 4 test recipient(s) — job is in Testing", "Emailed to 4 people", "success"),
+        ("sent to 1 production recipient(s)", "Emailed to 1 person.", "success"),
+        (
+            "failed: (535, b'5.7.3 Authentication unsuccessful')",
+            "refused the sign-in",
+            "error",
+        ),
+        ("failed: [Errno 11001] getaddrinfo failed", "couldn't be found", "error"),
+        ("not sent — no attachments selected", "nothing is ticked to attach", "warning"),
+        ("not sent — build only", "Build only", "info"),
+    ],
+)
+def test_email_notes(note, says, tone):
+    plain = explain.email(note)
+    assert plain is not None and says in plain.headline and plain.tone == tone
+
+
+def _run(**over):
+    base = {"status": "success", "error_summary": None, "warnings": [], "email_note": None}
+    return {**base, **over}
+
+
+def test_the_whole_run_in_one_line():
+    sent = _run(email_note="sent to 4 test recipient(s) — job is in Testing")
+    assert explain.run(sent).headline == "Built and emailed to 4 people (Test recipients)."
+    assert explain.run(sent).tone == "success"
+    warned = _run(
+        email_note="sent to 2 production recipient(s)",
+        warnings=["sheet 'A': 2 error cell(s) (#REF!) — delivered anyway"],
+    )
+    assert explain.run(warned).headline == "Built and emailed to 2 people, with 1 thing to check."
+    assert explain.run(warned).tone == "warning"
+    failed_mail = explain.run(_run(email_note="failed: [Errno 11001] getaddrinfo failed"))
+    assert failed_mail.tone == "error" and "the email failed" in failed_mail.headline
+    stopped = explain.run(
+        _run(status="stopped", error_summary="Stopped by viren at 10:39 while: Refreshing data")
+    )
+    assert stopped.headline == "Stopped by viren at 10:39." and stopped.tone == "info"
+    timed_out = explain.run(
+        _run(
+            status="timed_out",
+            error_summary="timed out after 1 h (the job's time limit). Last step: Refreshing "
+            "data. If the report is just large, raise Time limit in Edit → Advanced.",
+        )
+    )
+    assert timed_out.headline == (
+        "The report took longer than its time limit (1 h), while refreshing data."
+    )
+    interrupted = explain.run(
+        _run(status="interrupted", error_summary="Interrupted — the ReportFlow service stopped")
+    )
+    assert "stopped or restarted" in interrupted.headline
+    failed = explain.run(_run(status="failed", error_summary=MAHAN_DCOM))
+    assert "nobody was logged on" in failed.headline
+
+
+def test_every_message_the_worker_writes_is_known():
+    """Each failure the code can raise has a catalogue entry (no technical fallback)."""
+    messages = [
+        "Excel startup access denied (0x80070005) for X\\y.",
+        "could not start Excel after 3 attempts: boom",
+        "timed out before completing: refresh",
+        "workbook template not found: C:\\a.xlsx",
+        "sheet 'S' is protected, so its formulas can't be frozen to values — unprotect it",
+        "output path equals the input workbook (C:\\a.xlsx) — refusing to overwrite",
+        "output path equals an input workbook (C:\\a.xlsx) — refusing to overwrite",
+        "Excel attachment sheet selection failed: expected ['A'], got ['A', 'B']",
+        "every workbook failed: x",
+        "PI DataLink is required but Windows has not trusted it for X\\y, so it cannot load.",
+        "PI DataLink is required but did not connect under X\\y.",
+        "worker executable not found: C:\\x.exe — reinstall ReportFlow",
+        "launcher error: boom",
+    ]
+    for message in messages:
+        assert not explain.failure(message).detail, message
+
+
+def test_per_sheet_steps_fold_and_read_in_the_past_tense():
+    steps = [
+        {
+            "text": "Refreshing data",
+            "started": "2026-12-16T10:00:00",
+            "ended": "2026-12-16T10:02:10",
+            "state": "ok",
+        },
+        *(
+            {
+                "text": f"Freezing values on '{n}'",
+                "started": "2026-12-16T10:02:10",
+                "ended": "2026-12-16T10:03:20",
+                "state": "ok",
+            }
+            for n in range(40)
+        ),
+        {
+            "text": "Exporting PDF of 'A'",
+            "started": "2026-12-16T10:03:20",
+            "ended": "2026-12-16T10:03:30",
+            "state": "warning",
+            "note": "x",
+        },
+    ]
+    folded = explain.fold_steps(steps)
+    assert [s["text"] for s in folded] == [
+        "Refreshing data",
+        "Freezing values on 40 sheets",
+        "Exporting PDF of 'A'",  # one PDF: nothing to fold
+    ]
+    assert explain.step_seconds(folded[0]) == 130
+    assert explain.step_label(folded[1]["text"], "ok") == "Froze values on 40 sheets"
+    assert explain.step_label("Refreshing data", "failed") == "Refreshing data"
+    assert explain.step_label("Waiting: same workbook as 'A' (a.xlsx)", "ok").startswith("Waited:")

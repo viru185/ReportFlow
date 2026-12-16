@@ -185,9 +185,13 @@ def _build_workbook(
         except PrivateCopyError as e:
             raise ExcelJobError(str(e)) from e
     book = run.open_workbook(copy or source, names, source=source)
+    if run.opened_read_only:
+        run._warn(f"{source.name} opened read-only")
     try:
         run.refresh_and_wait(book, names, request.post_refresh_wait_seconds)
         findings = run.scan_error_cells(book, names)
+        if findings and not request.fail_if_sheet_has_errors:
+            run._warn("; ".join(format_error_cell_warnings(findings)))
         if findings and request.fail_if_sheet_has_errors:
             raise ExcelJobError(format_error_cell_message(findings, run.failed_addins, _account()))
         warnings = [*run.settle_warnings]
@@ -199,7 +203,10 @@ def _build_workbook(
         if findings:
             warnings.extend(format_error_cell_warnings(findings))
         if request.freeze_values:
-            warnings.extend(run.freeze_sheets(book, names))
+            frozen = run.freeze_sheets(book, names)
+            if frozen:
+                run._warn("; ".join(frozen))
+            warnings.extend(frozen)
         if request.fail_if_sheet_empty:
             run.validate_sheets_not_empty(book, names)
         pdf_paths: list[Path] = []
@@ -274,6 +281,9 @@ def _execute_once(
         with run:
             outcome.warnings.extend(run.pi_fix_notes)
             outcome.warnings.extend(_addin_warning(name) for name in run.failed_addins)
+            pi_failed = [name for name in run.failed_addins if is_pi_addin(name)]
+            if pi_failed:
+                run._warn(f"{', '.join(pi_failed)} did not connect")
             for index, task in enumerate(request.workbooks):
                 label = task.input_excel_path.name
                 try:
@@ -288,6 +298,7 @@ def _execute_once(
                             raise ExcelJobError(f"{label}: {exc}") from exc
                         raise
                     logger.error("Workbook {} failed, continuing with the rest: {}", label, exc)
+                    run._warn(f"{label} failed: {exc}")
                     outcome.failed_workbooks.append(label)
                     outcome.warnings.append(f"workbook {label!r} failed — not attached: {exc}")
                     continue
@@ -354,6 +365,10 @@ def run_job(request: WorkerRequest) -> WorkerResult:
                 message = str(exc)
                 error_detail = traceback.format_exc()
                 if is_transient_com_error(exc) and attempt < _MAX_COM_ATTEMPTS:
+                    progress.warn(
+                        f"Excel stopped responding — trying again ({attempt + 1} of "
+                        f"{_MAX_COM_ATTEMPTS}): {message}"
+                    )
                     logger.warning(
                         "Run {} hit transient COM error on attempt {}/{}: {} — retrying",
                         request.run_id,
@@ -367,7 +382,7 @@ def run_job(request: WorkerRequest) -> WorkerResult:
                 logger.debug(error_detail)
                 break
     finally:
-        progress.step("Finishing")
+        progress.end(status is RunStatus.SUCCESS, message.splitlines()[0] if message else "")
         diagnostics.finish()
         finished = datetime.now()
         result = WorkerResult(
@@ -385,6 +400,7 @@ def run_job(request: WorkerRequest) -> WorkerResult:
             error_detail=error_detail if status is not RunStatus.SUCCESS else None,
             excel_pid=result_attempt.excel_pid,
             excel_pid_reaped=result_attempt.excel_pid_reaped,
+            steps=progress.steps(),
         )
         write_result(result, request.result_path)
         logger.info(

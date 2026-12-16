@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from reportflow.core import paths
-from reportflow.core.ipc.contract import FAILURE_STATUSES, RunStatus
+from reportflow.core.ipc.contract import FAILURE_STATUSES, RunStatus, RunStep
 from reportflow.core.state.models import RunRecord, RunTrigger
 
 _SCHEMA = """
@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS runs (
     warnings        TEXT NOT NULL DEFAULT '[]',
     worker_log_path TEXT,
     email_sent      INTEGER NOT NULL DEFAULT 0,
-    email_note      TEXT
+    email_note      TEXT,
+    steps           TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_runs_job ON runs(job_name);
 CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
@@ -63,6 +64,8 @@ _MIGRATIONS = [
     "ALTER TABLE runs ADD COLUMN warnings TEXT NOT NULL DEFAULT '[]'",
     # 0.11: several workbooks per job -> several output files per run.
     "ALTER TABLE runs ADD COLUMN output_xlsx_paths TEXT NOT NULL DEFAULT '[]'",
+    # 0.17: the run's steps (✓ ⚠ ✗ in the run history), JSON.
+    "ALTER TABLE runs ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'",
 ]
 
 
@@ -73,6 +76,14 @@ def _status(value: str) -> RunStatus:
         return RunStatus(value)
     except ValueError:
         return RunStatus.FAILED
+
+
+def _steps(value: str | None) -> list[RunStep]:
+    """Stored steps; anything unreadable (a newer build's shape) reads as none."""
+    try:
+        return [RunStep.model_validate(s) for s in json.loads(value or "[]")]
+    except (ValueError, TypeError):
+        return []
 
 
 @dataclass(frozen=True)
@@ -118,12 +129,12 @@ class RunStore:
                                   finished_at, duration_seconds, exit_code, output_xlsx,
                                   output_xlsx_paths, pdf_paths, attachment_paths,
                                   error_summary, warnings,
-                                  worker_log_path, email_sent, email_note)
+                                  worker_log_path, email_sent, email_note, steps)
                 VALUES (:run_id, :job_name, :trigger, :status, :is_test, :started_at,
                         :finished_at, :duration_seconds, :exit_code, :output_xlsx,
                         :output_xlsx_paths, :pdf_paths, :attachment_paths,
                         :error_summary, :warnings,
-                        :worker_log_path, :email_sent, :email_note)
+                        :worker_log_path, :email_sent, :email_note, :steps)
                 ON CONFLICT(run_id) DO UPDATE SET
                     status=excluded.status,
                     finished_at=excluded.finished_at,
@@ -137,7 +148,8 @@ class RunStore:
                     warnings=excluded.warnings,
                     worker_log_path=excluded.worker_log_path,
                     email_sent=excluded.email_sent,
-                    email_note=excluded.email_note
+                    email_note=excluded.email_note,
+                    steps=excluded.steps
                 """,
                 self._to_row(record),
             )
@@ -165,6 +177,7 @@ class RunStore:
             "worker_log_path": r.worker_log_path,
             "email_sent": int(r.email_sent),
             "email_note": r.email_note,
+            "steps": json.dumps([s.model_dump() for s in r.steps]),
         }
 
     @staticmethod
@@ -192,6 +205,7 @@ class RunStore:
             worker_log_path=row["worker_log_path"],
             email_sent=bool(row["email_sent"]),
             email_note=row["email_note"],
+            steps=_steps(row["steps"]),
         )
 
     def get(self, run_id: str) -> RunRecord | None:
