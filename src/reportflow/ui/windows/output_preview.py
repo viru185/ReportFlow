@@ -16,6 +16,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from reportflow.core import placeholders as ph
 from reportflow.core.output_names import (
     DEFAULT_OUTPUT_STEM,
     expand_output_name,
@@ -39,6 +40,7 @@ class OutputPlan:
     workbook: str
     workbook_count: int
     overwrites: bool
+    unknown: str = ""  # 0.17: a mistyped placeholder in the name, in plain words
 
     def files(self) -> list[tuple[str, str, str]]:
         """``(what, file name, where it goes)`` rows, in the order the card shows them."""
@@ -85,6 +87,7 @@ def plan_outputs(
         workbook=Path(workbook_path).name if workbook_path else "",
         workbook_count=workbook_count,
         overwrites=overwrites_same_day(pattern),
+        unknown=ph.unknown_message(pattern, "file"),
     )
 
 
@@ -218,12 +221,15 @@ class OutputPreview(QFrame):
             "sheet on the General tab."
         )
         self.note.setVisible(not emailed)
-        self.warning.setText(
-            "⚠ A second run on the same day overwrites the first — add {time} to the name."
-            if plan.overwrites
-            else ""
-        )
-        self.warning.setVisible(plan.overwrites)
+        warnings = []
+        if plan.unknown:
+            warnings.append(f"⚠ {plan.unknown}")
+        if plan.overwrites:
+            warnings.append(
+                "⚠ A second run on the same day overwrites the first — add {time} to the name."
+            )
+        self.warning.setText("\n".join(warnings))
+        self.warning.setVisible(bool(warnings))
 
     def text(self) -> str:
         """Everything the card says, as plain text (for tests and screen readers)."""

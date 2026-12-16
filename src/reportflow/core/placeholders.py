@@ -433,8 +433,13 @@ def render_one(
     else:
         text = str(raw)
     if target == "file":
-        text = _FILE_FORBIDDEN.sub("-", text)
+        text = sanitize_file(text)
     return text
+
+
+def sanitize_file(text: str) -> str:
+    """``text`` with the characters Windows forbids in file names (\\ / : * ? " < > |) as -."""
+    return _FILE_FORBIDDEN.sub("-", text)
 
 
 def expand(
@@ -467,16 +472,35 @@ def expand_html(text: str, values: Values) -> str:
     return expand(text, values, "text", escape=lambda s: html.escape(s, quote=False))
 
 
+_JINJA = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}", re.DOTALL)
+
+
 def unknown(text: str, target: Target) -> list[str]:
-    """Placeholder-looking tokens that won't be replaced — for a field's warning."""
-    bad = []
+    """Placeholder-looking tokens that won't be replaced — for a field's warning (Jinja
+    ``{{ … }}`` in an email is left to Jinja's own check)."""
+    bad: list[str] = []
+    if target == "text":
+        text = _JINJA.sub("", text)
     for match in TOKEN.finditer(text):
         spec = BY_NAME.get(match.group("name").lower())
         if spec is None or target not in spec.targets():
             bad.append(match.group(0))
         elif match.group("offset") and int(match.group("offset")) and not spec.offsets:
             bad.append(match.group(0))
-    return bad
+    return list(dict.fromkeys(bad))
+
+
+def unknown_message(text: str, target: Target) -> str:
+    """A plain sentence about :func:`unknown` tokens, or "" when there are none."""
+    bad = unknown(text, target)
+    if not bad:
+        return ""
+    listed = ", ".join(bad)
+    verb = "isn't a placeholder" if len(bad) == 1 else "aren't placeholders"
+    return (
+        f"{listed} {verb} here, so it stays as written. "
+        "Insert placeholder lists the ones that work."
+    )
 
 
 def token_at(text: str, position: int) -> re.Match[str] | None:

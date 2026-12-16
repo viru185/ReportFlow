@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from reportflow.core import placeholders as ph
 from reportflow.core.config.models import migrate_legacy_job
 from reportflow.core.email.render import explain_template_error, template_error
 from reportflow.core.output_names import (
@@ -580,17 +581,22 @@ class JobEditorDialog(FormDialog):
         email_form = QFormLayout(email_tab)
         self.subject = QLineEdit()
         self.subject.textChanged.connect(self._recheck_soon)
-        self.subject.setPlaceholderText("e.g. Daily production report — {{ today }}")
+        self.subject.setPlaceholderText("e.g. Daily production report — {date}")
         self.subject.setToolTip(
-            "Email subject; Testing-stage runs are prefixed [TEST]. Placeholders work here "
-            "too — e.g. {{ today }}, {{ month }}; Insert placeholder lists them all."
+            "Email subject; Testing-stage runs start with [TEST].\n"
+            "Placeholders such as {date} or {month-1} work here — Insert placeholder lists them."
         )
+        self.subject.textChanged.connect(self._check_subject_placeholders)
         self.subject_placeholders = PlaceholderButton(
             self.subject, lambda: email_placeholders(subject=True), field_name="Subject"
         )
         subject_row = QHBoxLayout()
         subject_row.addWidget(self.subject, 1)
         subject_row.addWidget(self.subject_placeholders)
+        # 0.17: a mistyped placeholder ({dat}) is said plainly — it doesn't stop Save.
+        self.subject_warning = WrapLabel("")
+        self.subject_warning.setProperty("tone", "warning")
+        self.subject_warning.setVisible(False)
         # Lifecycle stage. New jobs always start in Testing (the combo is locked on create —
         # promotion happens from the job card's "Go live" after a verified run); editing a
         # job exposes it so a live job can be moved back to Testing.
@@ -642,7 +648,11 @@ class JobEditorDialog(FormDialog):
         tpl_row.addWidget(edit_template)
         tpl_row.addWidget(self.template_status)
         tpl_row.addStretch()
-        email_form.addRow("Subject", subject_row)
+        subject_col = QVBoxLayout()
+        subject_col.setSpacing(4)
+        subject_col.addLayout(subject_row)
+        subject_col.addWidget(self.subject_warning)
+        email_form.addRow("Subject", subject_col)
         email_form.addRow("Stage", self.stage)
         email_form.addRow(section_title("Production recipients"))
         email_form.addRow("Production: To", self.prod_to)
@@ -1361,6 +1371,11 @@ class JobEditorDialog(FormDialog):
         path = QFileDialog.getExistingDirectory(self, "Select output folder", start)
         if path:
             self.output_dir.setText(path)
+
+    def _check_subject_placeholders(self, *_: object) -> None:
+        message = ph.unknown_message(self.subject.text(), "text")
+        self.subject_warning.setText(f"⚠ {message}" if message else "")
+        self.subject_warning.setVisible(bool(message))
 
     def _update_output_example(self) -> None:
         """Refresh the "Each run creates" card for the workbook it shows (the one selected
