@@ -241,6 +241,7 @@ class MainWindow(QMainWindow):
         self.guide_btn.clicked.connect(self._open_help)
         header.addWidget(self.guide_btn)
         header.addWidget(new_btn)
+        self.new_btn = new_btn
         header.addWidget(refresh_btn)
         header.addSpacing(8)
         self.conn_label = QLabel(connection_pill(False))
@@ -280,6 +281,10 @@ class MainWindow(QMainWindow):
         root.addWidget(scroll, 1)
 
         self.setCentralWidget(central)
+        # The window opens with focus on + New Job, as before 0.17 — not on Guide, the first
+        # button in the row, whose focus ring would look like a highlight. (Only once the
+        # central widget is in the window does the focus stick.)
+        self.new_btn.setFocus(Qt.FocusReason.OtherFocusReason)
         self.statusBar().showMessage("Starting…")
 
     @staticmethod
