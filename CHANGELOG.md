@@ -1,6 +1,28 @@
 # Changelog
 
 All notable changes to ReportFlow are documented here.
+## [0.17.0] - 2026-12-17
+
+### Bug Fixes
+- A sheet of charts only is not "empty"
+- Never fail a run on a bogus Excel PID
+- The dashboard opens with focus on + New Job, not Guide
+
+### Chores
+- Prepare 0.17.0
+
+### Documentation
+- 0.17 — one placeholder syntax, plain run history, failure alerts
+
+### Features
+- Fix PI DataLink automatically before each run (off by default)
+- One placeholder registry, with any date format, for every field
+- Pick a date's day and format in Insert placeholder
+- Record each run's steps and say what happened in plain words
+- Run history tells each run's story in plain words
+- Email a job's Test recipients when a scheduled run fails
+- Plain sheet columns, Email tab content first, the guide in sight
+
 ## [0.16.0] - 2026-11-24
 
 ### Bug Fixes
