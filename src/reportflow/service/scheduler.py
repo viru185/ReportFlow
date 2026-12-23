@@ -14,6 +14,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
+from reportflow.core import cron as cron_rules
 from reportflow.core.config.models import AppConfig
 from reportflow.core.state import RunTrigger
 from reportflow.service.launcher import JobBusyError, Launcher
@@ -21,6 +22,12 @@ from reportflow.service.launcher import JobBusyError, Launcher
 # Nightly disk housekeeping (delete logs/runs past retention) — quiet hours.
 _MAINTENANCE_JOB_ID = "_reportflow_maintenance"
 _MAINTENANCE_CRON = "30 3 * * *"
+
+
+def trigger_for(cron: str) -> CronTrigger:
+    """The trigger of one schedule rule; ValueError when it can't run. The only way to build one:
+    ``CronTrigger.from_crontab`` counts weekdays from 0 = Monday, a day late (core/cron.py)."""
+    return CronTrigger(**cron_rules.parse(cron)._asdict())
 
 
 class SchedulerService:
@@ -69,7 +76,7 @@ class SchedulerService:
                 continue
             for i, cron in enumerate(job.schedule_crons):
                 try:
-                    trigger = CronTrigger.from_crontab(cron)
+                    trigger = trigger_for(cron)
                 except Exception as e:  # noqa: BLE001 — one bad cron must not break scheduling
                     logger.error("Skipping job {!r} cron {!r}: {}", job.name, cron, e)
                     continue
