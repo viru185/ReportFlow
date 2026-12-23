@@ -184,6 +184,47 @@ def test_email_notes(note, says, tone):
     assert plain is not None and says in plain.headline and plain.tone == tone
 
 
+def test_an_email_the_server_took_for_some_people_only():
+    """0.17.1: it was sent, but the run names who didn't get it."""
+    from reportflow.core.email import refused_text, refused_warning
+
+    refused = {
+        "a@corp.example.com": "550 5.1.1 <a@corp.example.com>: user unknown (in reply to RCPT)",
+        "b@corp.example.com": "450 4.2.0 try again later",
+    }
+    note = f"sent to 1 of 3 production recipient(s) — refused: {refused_text(refused)}"
+    mail = explain.email(note)
+    assert mail is not None and mail.tone == "warning"
+    assert mail.headline == (
+        "Emailed to 1 of 3 people — the mail server refused a@corp.example.com, b@corp.example.com."
+    )
+    run = _run(email_note=note, warnings=[refused_warning(refused, 3)])
+    assert explain.run(run).headline == (
+        "Built and emailed to 1 of 3 people, with 1 thing to check."
+    )
+    assert explain.run(run).tone == "warning"
+    (check,) = explain.warnings(run["warnings"])
+    assert check.headline == (
+        "The mail server refused a@corp.example.com, b@corp.example.com, so only 1 of 3 people "
+        "got the email."
+    )
+    assert "Email groups" in check.todo and check.help == "email"
+
+    one = {"a@corp.example.com": "550 5.1.1 user unknown"}
+    testing = explain.email(
+        f"sent to 2 of 3 test recipient(s) — job is in Testing — refused: {refused_text(one)}"
+    )
+    assert testing is not None and testing.headline == (
+        "Emailed to 2 of 3 people — the job's Test recipients (it is in Testing). The mail "
+        "server refused a@corp.example.com."
+    )
+    many = {f"u{i}@corp.example.com": "550 no" for i in range(9)}
+    crowd = explain.email(
+        f"sent to 1 of 10 production recipient(s) — refused: {refused_text(many)}"
+    )
+    assert crowd is not None and crowd.headline.endswith("u4@corp.example.com and 4 more.")
+
+
 def _run(**over):
     base = {"status": "success", "error_summary": None, "warnings": [], "email_note": None}
     return {**base, **over}

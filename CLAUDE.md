@@ -408,6 +408,11 @@ Repo: `github.com/viru185/ReportFlow` · Inno AppId `{7F3C6A20-9B4E-4E2A-9C1D-RE
   a callable's result is a finished sentence and is never formatted again (a sheet named
   "Unit {A}" emptied the dashboard, 0.17.1). Lists and alerts call `explain.run_or_raw`, so one
   odd run can't take the others with it.
+  alert steps the service appends after a run.
+- **A mail server can refuse SOME recipients (0.17.1).** `smtplib.sendmail` raises only when it
+  refuses all of them; otherwise it RETURNS the refused ones. `send_message` passes them on —
+  never ignore its return value: runs said "sent to 3" when one address had got nothing. The run
+  stays a success with `email_sent`, a warning and "sent to 2 of 3 … — refused: …" as its note.
 - **Failure alerts (0.17):** `core/email/alerts.py` — scheduled runs only, FAILURE_STATUSES,
   the job's TEST recipients via `resolve_recipients(is_test=True)` (never production), same
   problem not repeated within 24 h, one "working again". State is only the run history: an

@@ -319,6 +319,13 @@ _WARNINGS: list[_Rule] = [
         "jobs",
     ),
     _rule(
+        r"the mail server refused (?P<who>.+?) — the email reached (?P<n>\d+) of (?P<total>\d+)",
+        "The mail server refused {who}, so only {n} of {total} people got the email.",
+        "Check the address on the job's Email tab, or in Settings → Email groups. If they need "
+        "this report now, forward it to them.",
+        "email",
+    ),
+    _rule(
         r"email template not found",
         "The job's email template file is missing, so the default template was used.",
         "Edit the job → Email → Edit email template… and pick it again.",
@@ -415,11 +422,20 @@ def email(note: str | None) -> Plain | None:
     note = (note or "").strip()
     if not note:
         return None
-    sent = re.match(r"sent to (?P<n>\d+) (?P<kind>test|production)", note)
+    sent = re.match(r"sent to (?P<n>\d+)(?: of (?P<total>\d+))? (?P<kind>test|production)", note)
     if sent:
         n = int(sent.group("n"))
         people = f"{n} {'person' if n == 1 else 'people'}"
-        if sent.group("kind") == "test":
+        testing = sent.group("kind") == "test"
+        if sent.group("total"):  # 0.17.1: the mail server refused the others
+            reached = f"Emailed to {n} of {sent.group('total')} people"
+            why = f"mail server refused {_refused(note)}."
+            if testing:
+                reached += " — the job's Test recipients (it is in Testing). The "
+            else:
+                reached += " — the "
+            return Plain(reached + why, tone="warning", help="email")
+        if testing:
             return Plain(
                 f"Emailed to {people} — the job's Test recipients (it is in Testing).",
                 tone="success",
@@ -447,6 +463,14 @@ def email(note: str | None) -> Plain | None:
         text, tone = known[note]
         return Plain(text, tone=tone, help="attachments" if "attach" in text else "email")
     return Plain(note[:1].upper() + note[1:], tone="info")
+
+
+def _refused(note: str) -> str:
+    """The addresses in "… — refused: a@corp.example.com (550 …), b@… (550 …) and 3 more"."""
+    text = note.partition(" — refused: ")[2]
+    names = re.findall(r"(?:^|\), )(\S+@\S+) \(", text)
+    more = re.search(r"\)( and \d+ more)$", text)
+    return ", ".join(names) + (more.group(1) if more else "") if names else "the others"
 
 
 def _smtp_reason(note: str) -> str:
@@ -505,10 +529,13 @@ def run(run: Mapping[str, Any] | Any) -> Plain:
         if mail is not None and mail.tone == "error":
             said = f"The report was built, but the email failed{things}."
             return Plain(said, mail.todo, mail.help, "error")
-        if mail is not None and mail.tone == "success":
-            people = re.match(r"Emailed to (?P<who>\d+ (?:person|people))", mail.headline)
+        if mail is not None and mail.headline.startswith("Emailed to "):
+            people = re.match(
+                r"Emailed to (?P<who>(?:\d+ of )?\d+ (?:person|people))", mail.headline
+            )
             to = people.group("who") if people else "its recipients"
             test = " (Test recipients)" if "Test recipients" in mail.headline else ""
+            tone = "warning" if count else mail.tone
             return Plain(f"Built and emailed to {to}{test}{things}.", tone=tone)
         if note == "not sent — no attachments selected":
             said = "Built, but not emailed — nothing is ticked to attach."

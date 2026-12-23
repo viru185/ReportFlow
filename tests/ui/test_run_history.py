@@ -123,6 +123,36 @@ def test_a_failed_run_says_what_happened_and_what_to_do(qtbot):
     assert not dlg.tech.isHidden() and dlg.tech_toggle.text().startswith("▾")
 
 
+def test_a_report_some_people_were_refused_says_who(qtbot):
+    """0.17.1: the mail server took it for two of three addresses."""
+    from reportflow.core.email import refused_text, refused_warning
+
+    refused = {"gone@corp.example.com": "550 5.1.1 user unknown"}
+    warning = refused_warning(refused, 3)
+    mailed = {
+        "text": "Emailing 2 of 3 people",
+        "started": "2026-12-16T10:41:20",
+        "ended": "2026-12-16T10:41:22",
+        "state": "warning",
+        "note": warning,
+    }
+    run = {
+        **GOOD,
+        "email_note": f"sent to 2 of 3 production recipient(s) — refused: {refused_text(refused)}",
+        "warnings": [warning],
+        "steps": [*GOOD["steps"][:1], mailed],
+    }
+    dlg = _dialog(qtbot, [run])
+    assert dlg.headline.text() == "Built and emailed to 2 of 3 people, with 1 thing to check."
+    said = "The mail server refused gone@corp.example.com, so only 2 of 3 people got the email."
+    steps = _texts(dlg.steps_grid)
+    assert "Emailed 2 of 3 people" in steps and said in steps
+    assert "Emailed to 2 of 3 people — the mail server refused gone@corp.example.com." in _texts(
+        dlg.files_grid
+    )
+    assert "550 5.1.1 user unknown" in dlg.details.text()  # the server's words, for support
+
+
 def test_a_good_run_shows_its_steps_files_and_things_to_check(qtbot):
     dlg = _dialog(qtbot, [GOOD])
     assert dlg.headline.text() == "Built and emailed to 3 people, with 1 thing to check."

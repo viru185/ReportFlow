@@ -432,8 +432,10 @@ Location); reports still generate because the service opens files via automation
 
 **Email failures no longer pass silently:** when a run builds but the email cannot be sent,
 the run history says so in red with the reason in plain words, and the card shows a red
-**Email failed** tag. When SMTP is down and you need to hand logs to support,
-use **File → Export logs to zip…** to save the diagnostic bundle locally.
+**Email failed** tag. When the mail server takes the report for some people and refuses others,
+the run names them (*Emailed to 2 of 3 people — the mail server refused …*). When SMTP is down and
+you need to hand logs to support, use **File → Export logs to zip…** to save the diagnostic bundle
+locally.
 
 ### Where data lives
 

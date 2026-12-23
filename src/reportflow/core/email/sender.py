@@ -125,7 +125,13 @@ def test_smtp_connection(smtp: SmtpConfig, password: str | None = None) -> None:
             server.close()
 
 
-def send_message(smtp: SmtpConfig, message: EmailMessage, envelope_to: list[str]) -> None:
+def send_message(smtp: SmtpConfig, message: EmailMessage, envelope_to: list[str]) -> dict[str, str]:
+    """Send one message; returns the addresses the mail server refused, each with its answer
+    ("550 5.1.1 user unknown") — empty when everybody got it.
+
+    smtplib raises only when EVERY address is refused. With one good address it sends the
+    message to that one and merely returns the others: nothing looked at that until 0.17.1,
+    so a run said everybody had the report."""
     password = secrets.get_secret(SMTP_PASSWORD_KEY)
     sender = message["From"]
 
@@ -140,12 +146,45 @@ def send_message(smtp: SmtpConfig, message: EmailMessage, envelope_to: list[str]
             server.ehlo()
         if smtp.username and password:
             server.login(smtp.username, password)
-        server.sendmail(sender, envelope_to, message.as_string())
+        answers = server.sendmail(sender, envelope_to, message.as_string())
     finally:
         try:
             server.quit()
         except Exception:  # noqa: BLE001
             server.close()
+    refused = {
+        # One line, whatever the server sent: an answer can span lines and be in any encoding.
+        address: " ".join(f"{code} {reply.decode('utf-8', errors='replace')}".split())
+        for address, (code, reply) in answers.items()
+    }
+    if refused:
+        logger.warning(
+            "The mail server refused {} of {}: {}", len(refused), len(envelope_to), refused
+        )
+    return refused
+
+
+_REFUSED_SHOWN = 5  # addresses named in a run's history; the service log has every one
+
+
+def refused_text(refused: dict[str, str], *, answers: bool = True) -> str:
+    """The refused addresses as one line: "a@corp.example.com (550 5.1.1 user unknown)", the
+    first few and then "and 3 more". ``explain.email`` finds the addresses in it again."""
+    shown = []
+    for address, answer in list(refused.items())[:_REFUSED_SHOWN]:
+        answer = answer.replace(";", ",")  # the run history splits a step's note at "; "
+        answer = answer if len(answer) <= 160 else answer[:159] + "…"
+        shown.append(f"{address} ({answer})" if answers else address)
+    more = len(refused) - len(shown)
+    return ", ".join(shown) + (f" and {more} more" if more else "")
+
+
+def refused_warning(refused: dict[str, str], total: int) -> str:
+    """What a run says when only some of its ``total`` recipients could be emailed."""
+    return (
+        f"the mail server refused {refused_text(refused, answers=False)} — the email reached "
+        f"{total - len(refused)} of {total} people: {refused_text(refused)}"
+    )
 
 
 _TEST_NOTE = (
@@ -205,21 +244,24 @@ def send_report(
     attachments: list[Path],
     *,
     is_test: bool,
-) -> list[str]:
-    """Build and send a report email. Returns the envelope recipients it was sent to."""
+) -> tuple[list[str], dict[str, str]]:
+    """Build and send a report email. Returns the envelope recipients it was sent to, and the
+    ones the mail server refused (see :func:`send_message`)."""
     message, envelope = build_report_message(config, job, context, attachments, is_test=is_test)
-    send_message(config.smtp, message, envelope)
+    refused = send_message(config.smtp, message, envelope)
+    sent = [address for address in envelope if address not in refused]
     logger.info(
         "Report email sent for job {!r} (test={}) to {} recipient(s)",
         job.name,
         is_test,
-        len(envelope),
+        len(sent),
     )
-    return envelope
+    return sent, refused
 
 
 def send_dev_log_bundle(config: AppConfig, bundle_path: Path, context: dict[str, Any]) -> list[str]:
-    """Send the redacted diagnostic bundle to the developer recipients."""
+    """Send the redacted diagnostic bundle to the developer recipients. Returns the ones it
+    was sent to (without any address the mail server refused)."""
     to = [str(a) for a in config.test.developer_bundle_recipients]
     if not to:
         raise ValueError("no developer_bundle_recipients configured")
@@ -242,6 +284,7 @@ def send_dev_log_bundle(config: AppConfig, bundle_path: Path, context: dict[str,
     msg.set_content(body)
     _attach_file(msg, Path(bundle_path))
 
-    send_message(config.smtp, msg, to)
-    logger.info("Developer log bundle sent to {} recipient(s)", len(to))
-    return to
+    refused = send_message(config.smtp, msg, to)
+    sent = [address for address in to if address not in refused]
+    logger.info("Developer log bundle sent to {} recipient(s)", len(sent))
+    return sent

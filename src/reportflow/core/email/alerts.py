@@ -51,8 +51,8 @@ def _when(record: RunRecord) -> str:
 
 
 def alerted(record: RunRecord) -> bool:
-    """Did this run's failure alert go out?"""
-    return any(s.text.startswith(ALERT_STEP) and s.state == "ok" for s in record.steps)
+    """Did this run's failure alert go out? ("warning": it reached some of the people.)"""
+    return any(s.text.startswith(ALERT_STEP) and s.state in ("ok", "warning") for s in record.steps)
 
 
 def failures_before(history: Iterable[RunRecord], current: RunRecord) -> list[RunRecord]:
@@ -194,5 +194,6 @@ def build_working_again(
     return _message(config, job, subject, lines, _FOOT)
 
 
-def send(config: AppConfig, message: EmailMessage, envelope: list[str]) -> None:
-    send_message(config.smtp, message, envelope)
+def send(config: AppConfig, message: EmailMessage, envelope: list[str]) -> dict[str, str]:
+    """Send it; returns the addresses the mail server refused (see ``send_message``)."""
+    return send_message(config.smtp, message, envelope)

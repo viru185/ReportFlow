@@ -666,6 +666,11 @@ words (*the mail server refused the sign-in*). It never fails silently, and no p
 you while a run is live. The job card also shows a small red **Email failed** tag. Fix the settings
 under File → Settings → Email, use **Send test** there, and run the job again.
 
+A mail server can also take the email for some people and **refuse it for others** — a mistyped
+address, or someone who has left. Everyone else still gets the report, and the run says who
+didn't: *Emailed to 2 of 3 people — the mail server refused anna@corp.example.com*. Check that
+address on the job's Email tab, or in its email group.
+
 ### Failure alerts {#failurealerts}
 
 Nobody watches a report that runs at 07:00. So when a **scheduled** run fails — failed, timed

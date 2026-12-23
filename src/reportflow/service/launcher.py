@@ -36,7 +36,7 @@ from loguru import logger
 
 from reportflow.core import explain, paths
 from reportflow.core.config.models import AppConfig, JobConfig, stage_label
-from reportflow.core.email import alerts, send_report
+from reportflow.core.email import alerts, refused_text, refused_warning, send_report
 from reportflow.core.email.render import date_context, render_subject
 from reportflow.core.ipc import (
     RunStatus,
@@ -957,14 +957,26 @@ class Launcher:
             )
             began = datetime.now().isoformat(timespec="seconds")
             try:
-                recipients = send_report(config, job, context, attachments, is_test=request.is_test)
+                sent, refused = send_report(
+                    config, job, context, attachments, is_test=request.is_test
+                )
                 record.email_sent = True
-                record.email_note = f"sent to {len(recipients)} {kind}"
-                n = len(recipients)
+                record.email_note = f"sent to {len(sent)} {kind}"
+                n = len(sent)
                 step = RunStep(
                     text=f"Emailing {n} {'person' if n == 1 else 'people'}", started=began
                 )
                 step.state = "ok"
+                if refused:
+                    # Some people have the report, so this is still a sent email — but the
+                    # run must name the addresses the mail server didn't take.
+                    total = n + len(refused)
+                    record.email_note = (
+                        f"sent to {n} of {total} {kind} — refused: {refused_text(refused)}"
+                    )
+                    step.text = f"Emailing {n} of {total} people"
+                    step.state, step.note = "warning", refused_warning(refused, total)
+                    record.warnings.append(step.note)
             except Exception as e:  # noqa: BLE001 — email failure must not fail the run
                 record.email_note = f"failed: {e}"
                 logger.error("Emailing report for run {} failed: {}", record.run_id, e)
@@ -1003,9 +1015,13 @@ class Launcher:
             started=datetime.now().isoformat(timespec="seconds"),
         )
         try:
-            alerts.send(config, message, envelope)
+            refused = alerts.send(config, message, envelope)
             step.state = "ok"
-            logger.info("Run {}: {} sent to {}", record.run_id, what, ", ".join(envelope))
+            if refused:
+                step.text = f"{what} to {n - len(refused)} of {n} test people"
+                step.state, step.note = "warning", refused_warning(refused, n)
+            reached = [address for address in envelope if address not in refused]
+            logger.info("Run {}: {} sent to {}", record.run_id, what, ", ".join(reached))
         except Exception as e:  # noqa: BLE001
             step.state = "failed"
             step.note = str(e)

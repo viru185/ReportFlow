@@ -18,7 +18,13 @@ from reportflow.core.config.models import (
     SmtpConfig,
     TestSettings,
 )
-from reportflow.core.email import render_email, resolve_recipients, send_report
+from reportflow.core.email import (
+    refused_text,
+    refused_warning,
+    render_email,
+    resolve_recipients,
+    send_report,
+)
 from reportflow.core.email.render import html_to_text
 
 
@@ -117,8 +123,9 @@ def test_test_run_goes_only_to_test_recipients(smtp_server, tmp_path):
     pdf = tmp_path / "Summary.pdf"
     pdf.write_bytes(b"%PDF-1.4 fake")
 
-    envelope = send_report(_config(port), _job(), _ctx(), [xlsx, pdf], is_test=True)
+    envelope, refused = send_report(_config(port), _job(), _ctx(), [xlsx, pdf], is_test=True)
 
+    assert refused == {}
     assert set(envelope) == {
         "dev@corp.example.com",
         "qa@corp.example.com",
@@ -143,10 +150,94 @@ def test_test_run_goes_only_to_test_recipients(smtp_server, tmp_path):
 
 def test_prod_run_uses_prod_recipients(smtp_server, tmp_path):
     handler, port = smtp_server
-    envelope = send_report(_config(port), _job(), _ctx(), [], is_test=False)
+    envelope, _refused = send_report(_config(port), _job(), _ctx(), [], is_test=False)
     assert set(envelope) == {"boss@corp.example.com", "ops@corp.example.com"}
     msg = email.message_from_bytes(handler.envelopes[0][1])
     assert msg["Subject"] == "Daily Report"  # no [TEST] prefix
+
+
+# -- a mail server that takes the message for some addresses only (0.17.1) ------------------
+
+
+class _Picky(_Capture):
+    """Doesn't know the addresses in ``unknown``."""
+
+    def __init__(self, *unknown: str, answer: str = "550 5.1.1 user unknown"):
+        super().__init__()
+        self.unknown, self.answer = unknown, answer
+
+    async def handle_RCPT(self, server, session, envelope, address, rcpt_options):
+        if address in self.unknown:
+            return self.answer
+        envelope.rcpt_tos.append(address)
+        return "250 OK"
+
+
+@pytest.fixture
+def picky_server():
+    """Start one with the unknown addresses a test names."""
+    controllers = []
+
+    def start(*unknown: str, **over):
+        handler, port = _Picky(*unknown, **over), _free_port()
+        controller = Controller(handler, hostname="127.0.0.1", port=port)
+        controller.start()
+        controllers.append(controller)
+        return handler, port
+
+    yield start
+    for controller in controllers:
+        controller.stop()
+
+
+def test_refused_addresses_are_returned_with_the_servers_answer(picky_server):
+    """smtplib only raises when ALL addresses are refused; the rest it merely returns."""
+    handler, port = picky_server("qa@corp.example.com", answer="550-5.1.1 no such\r\n550 user")
+    sent, refused = send_report(_config(port), _job(), _ctx(), [], is_test=True)
+    assert sent == ["dev@corp.example.com", "audit@corp.example.com"]
+    assert refused == {"qa@corp.example.com": "550 5.1.1 no such user"}  # one line
+    assert handler.envelopes[0][0] == sent
+
+
+def test_every_address_refused_is_still_an_error(picky_server):
+    import smtplib
+
+    handler, port = picky_server("boss@corp.example.com", "ops@corp.example.com")
+    with pytest.raises(smtplib.SMTPRecipientsRefused):
+        send_report(_config(port), _job(), _ctx(), [], is_test=False)
+    assert handler.envelopes == []
+
+
+def test_an_answer_in_another_encoding_is_still_readable(smtp_server, monkeypatch):
+    import smtplib
+
+    _, port = smtp_server
+    answers = {"qa@corp.example.com": (550, "Empf\u00e4nger unbekannt; Ende".encode("latin-1"))}
+    monkeypatch.setattr(smtplib.SMTP, "sendmail", lambda *a, **k: answers)
+    _, refused = send_report(_config(port), _job(), _ctx(), [], is_test=True)
+    assert refused["qa@corp.example.com"].startswith("550 Empf")
+    assert ";" not in refused_text(refused)  # the run history splits a step's note at it
+
+
+def test_many_refused_addresses_stay_a_readable_note():
+    refused = {f"user{i}@corp.example.com": "550 5.1.1 " + "x" * 900 for i in range(40)}
+    text = refused_text(refused)
+    assert len(text) < 1000 and text.endswith(") and 35 more")
+    warning = refused_warning(refused, 100)
+    assert "user4@corp.example.com and 35 more — the email reached 60 of 100 people" in warning
+
+
+def test_the_support_bundle_reports_only_the_people_who_got_it(picky_server, tmp_path):
+    from reportflow.core.email import send_dev_log_bundle
+
+    _, port = picky_server("gone@corp.example.com")
+    people = ["dev@corp.example.com", "gone@corp.example.com"]
+    cfg = _config(port).model_copy(
+        update={"test": TestSettings(developer_bundle_recipients=people)}
+    )
+    bundle = tmp_path / "logs.zip"
+    bundle.write_bytes(b"PK\x03\x04")
+    assert send_dev_log_bundle(cfg, bundle, {"hostname": "SERVER1"}) == ["dev@corp.example.com"]
 
 
 def test_dev_log_bundle_includes_operator_note(smtp_server, tmp_path):
