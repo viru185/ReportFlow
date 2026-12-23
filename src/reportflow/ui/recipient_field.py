@@ -1132,6 +1132,8 @@ class RecipientField(QFrame):
             self._commit_typed()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if "_editor" not in self.__dict__:
+            return False  # Python is taking a closed window apart (see kit/reorder.py)
         if isinstance(watched, _Chip):
             return self._chip_event(watched, event)
         if watched is not None and watched is self._editor:

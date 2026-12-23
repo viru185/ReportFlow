@@ -374,6 +374,8 @@ class Reorder(QObject):
             self._scroll_timer.start()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if "_container" not in self.__dict__:
+            return False  # Python is taking a closed window apart, and Qt still sends it events
         kind = event.type()
         if watched is self._container and kind in (
             QEvent.Type.DragEnter,

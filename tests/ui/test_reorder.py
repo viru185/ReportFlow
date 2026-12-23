@@ -4,7 +4,7 @@ workbooks, a job's schedules, and the dashboard's job cards."""
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtWidgets import QApplication, QFrame, QVBoxLayout, QWidget
 
@@ -324,3 +324,22 @@ def _leave():
     from PySide6.QtCore import QEvent
 
     return QEvent(QEvent.Type.Leave)
+
+
+def test_events_after_the_window_was_taken_apart_are_harmless(qtbot):
+    """Python's garbage collection empties a closed window's helper objects first, and Qt still
+    sends them events until the widgets are gone: "'Reorder' object has no attribute"."""
+    from reportflow.ui.recipient_field import RecipientField
+
+    rows = Rows(2)
+    qtbot.addWidget(rows)
+    recipients = RecipientField()
+    qtbot.addWidget(recipients)
+    for helper, child in ((rows.reorder, rows.rows[0]), (recipients, recipients.edit)):
+        kept = dict(helper.__dict__)
+        helper.__dict__.clear()
+        try:
+            for kind in (QEvent.Type.Enter, QEvent.Type.LayoutRequest, QEvent.Type.FocusIn):
+                assert helper.eventFilter(child, QEvent(kind)) is False
+        finally:
+            helper.__dict__.update(kept)
