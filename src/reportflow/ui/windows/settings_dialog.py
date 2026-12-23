@@ -791,6 +791,8 @@ class SettingsDialog(FormDialog):
         return outcome["ok"]
 
     def _save(self) -> None:
+        if self._config_unreadable or self._not_loaded:
+            return  # (the button is off as well) these are not the settings
         for field in (self.group_name, self.group_members):
             clear_field_error(field)
         mark_tab_errors(self.settings_tabs, set())

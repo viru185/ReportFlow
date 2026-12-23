@@ -2665,6 +2665,7 @@ def test_settings_that_could_not_be_loaded_are_never_saved(qtbot):
     api._connected = True
     save.click()
     dlg.save_shortcut.activated.emit()
+    dlg._save()
     assert api.saved_settings is None
 
 

@@ -269,6 +269,21 @@ def test_the_whole_run_in_one_line():
     assert "nobody was logged on" in failed.headline
 
 
+@pytest.mark.parametrize("name", ["Bob's", 'A "B" c', "Unit {A}", "Plain"])
+def test_sheets_with_quotes_in_their_names_are_known_too(name):
+    """The worker writes names with repr(): "Bob's" gets double quotes, and no rule knew it."""
+    failed = [
+        f"sheet {name!r} came out EMPTY after refresh (no cell values) — nothing",
+        f"sheet {name!r} is protected, so its formulas can't be frozen to values",
+    ]
+    warned = [
+        f"sheet {name!r}: 3 error cell(s) (#REF!) — delivered anyway",
+        f"sheet '{name}' has 0 populated cells but the workbook opened with 4 — async data",
+    ]
+    for plain in [*map(explain.failure, failed), *map(explain.warning, warned)]:
+        assert plain is not None and f"“{name}”" in plain.headline and not plain.detail
+
+
 def test_a_warning_with_a_semicolon_inside_stays_one_warning():
     from reportflow.worker.excel import ExcelRun
 

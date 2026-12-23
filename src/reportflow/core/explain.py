@@ -92,6 +92,9 @@ def _cells(match: re.Match[str]) -> str:
     return f"{cells} on “{sheet}” {verb} Excel errors ({kinds}) — sent anyway."
 
 
+# A sheet's name as the worker writes it: repr() puts "Bob's" in double quotes.
+_SHEET = r"sheet (?P<q>['\"])(?P<sheet>.+?)(?P=q)"
+
 # How the error of a scheduled start that never happened begins (Launcher.record_missed_start).
 MISSED_START = "missed start"
 NOT_STARTED = "could not be started"  # … when ReportFlow was there and failed to
@@ -185,7 +188,7 @@ _FAILURES: list[_Rule] = [
         "advanced",
     ),
     _rule(
-        r"sheet '(?P<sheet>[^']+)' came out EMPTY",
+        _SHEET + r" came out EMPTY",
         "Sheet “{sheet}” came out empty — its data source returned nothing.",
         "Open the workbook on the server as the service account and refresh it: the data "
         "connection (e.g. PI) must work for that account.",
@@ -212,7 +215,7 @@ _FAILURES: list[_Rule] = [
         "runs",
     ),
     _rule(
-        r"sheet '(?P<sheet>[^']+)' is protected, so its formulas can't be frozen",
+        _SHEET + r" is protected, so its formulas can't be frozen",
         "Sheet “{sheet}” is protected, so its formulas couldn't be frozen to values.",
         "Unprotect the sheet in the workbook, or untick “Freeze formulas to values” on the "
         "job's Output tab.",
@@ -299,13 +302,13 @@ _WARNINGS: list[_Rule] = [
         "pidatalink",
     ),
     _rule(
-        r"sheet '(?P<sheet>[^']+)': (?P<n>\d+) error cell\(s\) \((?P<kinds>[^)]*)\) — delivered",
+        _SHEET + r": (?P<n>\d+) error cell\(s\) \((?P<kinds>[^)]*)\) — delivered",
         _cells,
         "Check those formulas in the workbook.",
         "advanced",
     ),
     _rule(
-        r"sheet '(?P<sheet>[^']+)' has \d+ populated cells but the workbook opened with",
+        _SHEET + r" has \d+ populated cells but the workbook opened with",
         "Sheet “{sheet}” may be incomplete — its data was still loading when time ran out.",
         "Raise “Wait for add-in data” in Edit → Advanced.",
         "advanced",
@@ -325,20 +328,20 @@ _WARNINGS: list[_Rule] = [
         "advanced",
     ),
     _rule(
-        r"sheet '(?P<sheet>[^']+)': (?P<n>\d+) cell\(s\) could not be frozen",
+        _SHEET + r": (?P<n>\d+) cell\(s\) could not be frozen",
         "{n} cells on “{sheet}” still hold formulas (a data table or array formula couldn't "
         "be frozen).",
         "Recipients without your data connections may see errors there.",
         "output",
     ),
     _rule(
-        r"sheet '(?P<sheet>[^']+)': (?P<n>\d+) error cell\(s\) such as #SPILL! were frozen",
+        _SHEET + r": (?P<n>\d+) error cell\(s\) such as #SPILL! were frozen",
         "{n} cells on “{sheet}” showed errors and were sent as text.",
         "Check those formulas in the workbook.",
         "output",
     ),
     _rule(
-        r"sheet (?P<q>['\"])(?P<sheet>.+?)(?P=q) has no cell values, only .+ — sent anyway",
+        _SHEET + r" has no cell values, only .+ — sent anyway",
         "“{sheet}” shows its charts but not one value: its formulas gave nothing.",
         "Open the report and check that the charts are right. If this page is meant to look like "
         "that, untick “Fail the run if an included sheet comes out empty” on the Advanced tab.",
