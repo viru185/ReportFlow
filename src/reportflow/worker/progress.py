@@ -10,7 +10,13 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from reportflow.core.ipc import RunStep, WorkerProgress, progress_path, write_progress
+from reportflow.core.ipc import (
+    ProcessRef,
+    RunStep,
+    WorkerProgress,
+    progress_path,
+    write_progress,
+)
 from reportflow.core.procs import process_ref
 
 
@@ -82,6 +88,17 @@ class Progress:
         ref = process_ref(pid) if pid else None
         if ref is not None and all(r.pid != ref.pid for r in self.data.excels):
             self.data.excels.append(ref)
+            self._write()
+
+    def excels(self) -> list[ProcessRef]:
+        return list(self.data.excels)
+
+    def set_excels(self, known: list[ProcessRef], pids: list[int]) -> None:
+        """``known`` plus these: which Excels are this run's while one is still starting."""
+        found = [ref for pid in pids if (ref := process_ref(pid)) is not None]
+        excels = [*known, *(ref for ref in found if all(r.pid != ref.pid for r in known))]
+        if excels != self.data.excels:
+            self.data.excels = excels
             self._write()
 
     def _write(self) -> None:

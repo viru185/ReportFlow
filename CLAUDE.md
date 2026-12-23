@@ -75,6 +75,12 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   how-to in the guide's `{#excelidentity}`.
 - **A sheet of charts only is not empty (0.17).** The empty-sheet check counted cells only and
   failed a GRAPHS sheet; it now counts chart objects and shapes too (5bceeac).
+- **xlwings closes other people's Excel (0.17.1).** Its `Apps.cleanup` runs `taskkill` on every
+  EXCEL.EXE whose window it can't see, after each quit()/kill() and at exit: parallel runs that are
+  still starting, everyone else on the server. `worker/excel.py` replaces it on import. We end only
+  recorded PIDs, and after a FAILED start those that are surely ours (`_own_new_excels`: new,
+  started by COM, our logon, startup mutex held). An Excel whose client dies while it starts stays
+  (still there 18 minutes later), so it is in `progress.json` before the run has a handle to it.
 
 - **PI DataLink returns `#NAME?` under LocalSystem.** It's a *VSTO* add-in using
   Windows-integrated security: it cannot load with no user profile (the account shows as

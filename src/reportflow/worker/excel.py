@@ -4,11 +4,12 @@ Reliability is the whole point of this module:
 
 * A dedicated, hidden, isolated Excel instance is created per run; its PID is captured
   immediately so we can reap it no matter what goes wrong.
-* Teardown runs in ``__exit__`` for every exit path: close books -> ``app.quit()`` ->
-  ``app.kill()`` -> psutil verification that the PID is actually gone. Each step is isolated
-  so one failing step cannot skip the others. This is what prevents ghost ``EXCEL.EXE``.
+* Teardown runs in ``__exit__`` for every exit path: close books -> ``app.quit()`` -> end the
+  recorded PID if it is still there. Each step is isolated so one failing step cannot skip
+  the others. This is what prevents ghost ``EXCEL.EXE``.
 * The workbook template owns all print layout — we never touch PageSetup; PDF export goes
   through ``sheet.to_pdf`` which honors the sheet's stored print settings.
+* Only the Excel this run started is ever closed (see ``_leave_other_excels_alone``).
 """
 
 from __future__ import annotations
@@ -17,8 +18,11 @@ import gc
 import os
 import re
 import stat
+import threading
 import time
 import traceback
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal
@@ -26,13 +30,32 @@ from typing import Any, Literal
 import psutil
 import pythoncom
 import win32api
+import win32con
 import win32event
+import win32security
 import xlwings as xw
 from loguru import logger
 
 from reportflow.worker.diagnostics import VstoDiagnostics, redact_diagnostic_text, windows_identity
 from reportflow.worker.freeze import freeze_sheet
 from reportflow.worker.progress import Progress
+
+
+def _leave_other_excels_alone() -> None:
+    """Stands in for xlwings' ``Apps.cleanup``, which ends every EXCEL.EXE whose window it
+    can't see — after every quit()/kill() and again when Python exits. From a service that is
+    a parallel run's Excel that is still starting, and the Excel of everyone else logged on to
+    the server, unsaved work included. A run closes only its own Excel, by its process id."""
+
+
+try:
+    from xlwings import _xlwindows
+
+    _xlwindows.Apps.cleanup = staticmethod(  # type: ignore[method-assign]
+        _leave_other_excels_alone
+    )
+except (ImportError, AttributeError) as e:  # another xlwings: test_other_excels.py notices
+    logger.warning("Could not switch off xlwings' Excel clean-up: {}", e)
 
 # Excel COM constants (avoid importing the type library).
 _XL_CALC_DONE = 0  # xlDone
@@ -70,6 +93,12 @@ _STARTUP_MUTEX_NAME = "ReportFlowExcelStartup"
 _STARTUP_WAIT_MS = 120_000
 _APP_START_ATTEMPTS = 4
 _APP_START_BACKOFF_SECONDS = 0.75
+
+# Held by a run that waited too long for the mutex and starts Excel without it: until it is
+# done, a new EXCEL.EXE may be that run's.
+_UNLOCKED_START_NAME = "ReportFlowExcelStartupUnlocked"
+_START_WATCH_SECONDS = 0.5
+_AUTOMATION_SWITCHES = frozenset({"/automation", "/embedding", "-embedding"})
 
 
 class ExcelJobError(RuntimeError):
@@ -143,13 +172,47 @@ def _drawn_content(sheet_api: Any) -> list[str]:
 def _excel_pids() -> dict[int, float]:
     """Every running EXCEL.EXE: {pid: create time} (other users' too — names are readable)."""
     found: dict[int, float] = {}
-    for proc in psutil.process_iter(["name", "create_time"]):
-        try:
-            if (proc.info.get("name") or "").lower() == "excel.exe":
-                found[proc.pid] = float(proc.info.get("create_time") or 0.0)
-        except (psutil.Error, TypeError, ValueError):
+    for proc in psutil.process_iter(["name"]):
+        if (proc.info.get("name") or "").lower() != "excel.exe":
             continue
+        try:
+            # Asked for Excel only: for other accounts' processes Windows takes about 40 ms
+            # each — 20 s for the whole list on a busy PC, before every run.
+            found[proc.pid] = float(proc.create_time())
+        except psutil.NoSuchProcess:
+            continue
+        except (psutil.Error, TypeError, ValueError):
+            found[proc.pid] = 0.0
     return found
+
+
+def _started_by_a_program(pid: int) -> bool:
+    """True when Windows started this Excel for a program (COM) — a person's has no such switch."""
+    try:
+        return any(a.lower() in _AUTOMATION_SWITCHES for a in psutil.Process(pid).cmdline()[1:])
+    except (psutil.Error, OSError):
+        return False
+
+
+def _logon(pid: int) -> tuple[Any, Any] | None:
+    """Who runs a process: its logon and its Windows session. Finer than the user name — a
+    scheduled task of the same account has a logon of its own. None when it can't be read."""
+    try:
+        process = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        token = win32security.OpenProcessToken(process, win32con.TOKEN_QUERY)
+        stats = win32security.GetTokenInformation(token, win32security.TokenStatistics)
+        session = win32security.GetTokenInformation(token, win32security.TokenSessionId)
+        return stats["AuthenticationId"], session
+    except Exception:  # noqa: BLE001 — another user's process, or it just ended
+        return None
+
+
+def _another_run_starts_unlocked() -> bool:
+    """True while a run that didn't get the startup mutex has its Excel (see the name)."""
+    try:
+        return bool(win32event.OpenEvent(win32con.SYNCHRONIZE, False, _UNLOCKED_START_NAME))
+    except Exception:  # noqa: BLE001 — no such event: nobody does
+        return False
 
 
 def _is_excel(pid: int | None) -> bool:
@@ -290,6 +353,9 @@ class ExcelRun:
         self.opened_read_only = False
         self._com_initialized = False
         self._startup_mutex: int | None = None
+        self._owns_start = False  # this run holds the mutex: no other run is starting Excel
+        self._unlocked_start: Any = None
+        self._excels_before: dict[int, float] | None = None
         self.app: xw.App | None = None
         self.excel_pid: int | None = None
         self.excel_pid_reaped: bool = False
@@ -312,9 +378,10 @@ class ExcelRun:
             if self.auto_fix_pi:
                 self._auto_fix_pi()
             self._step("Starting Excel")
-            before = _excel_pids()
-            self.app = self._create_app_with_retry()
-            self.excel_pid = self._resolve_excel_pid(before)
+            before = self._excels_before = _excel_pids()
+            with self._noting_new_excels():
+                self.app = self._create_app_with_retry()
+                self.excel_pid = self._resolve_excel_pid(before)
             if self.progress is not None and self.excel_pid:
                 self.progress.add_excel(self.excel_pid)  # Stop / a timeout can close it
             logger.info("Excel session started (pid={})", self.excel_pid)
@@ -422,7 +489,12 @@ class ExcelRun:
     def _acquire_startup_lock(self) -> None:
         try:
             self._startup_mutex = win32event.CreateMutex(None, False, _STARTUP_MUTEX_NAME)
-            win32event.WaitForSingleObject(self._startup_mutex, _STARTUP_WAIT_MS)
+            waited = win32event.WaitForSingleObject(self._startup_mutex, _STARTUP_WAIT_MS)
+            self._owns_start = waited in (win32event.WAIT_OBJECT_0, win32event.WAIT_ABANDONED)
+            if not self._owns_start:
+                self._unlocked_start = win32event.CreateEvent(
+                    None, True, False, _UNLOCKED_START_NAME
+                )
         except Exception as e:  # noqa: BLE001 — never let locking failure abort a run
             logger.debug("Could not acquire Excel startup mutex: {}", e)
             self._startup_mutex = None
@@ -432,6 +504,7 @@ class ExcelRun:
         if handle is None:
             return
         self._startup_mutex = None
+        self._owns_start = False
         try:
             win32event.ReleaseMutex(handle)
         except Exception as e:  # noqa: BLE001
@@ -440,6 +513,65 @@ class ExcelRun:
             win32api.CloseHandle(handle)
         except Exception as e:  # noqa: BLE001
             logger.debug("CloseHandle(mutex) failed: {}", e)
+
+    def _own_new_excels(self) -> list[int]:
+        """The Excels that are surely this run's although it has no handle to them: they came
+        after its start began, Windows started them for a program, under this run's own logon,
+        and no other run can be starting one. Anything in doubt is left out."""
+        before = self._excels_before
+        if before is None or not self._owns_start:
+            return []
+        me = _logon(os.getpid())
+        new = [
+            pid
+            for pid, started in _excel_pids().items()
+            if started - before.get(pid, 0.0) > 1.0  # also a reused process id
+            and _started_by_a_program(pid)
+            and me is not None
+            and _logon(pid) == me
+        ]
+        # Asked last: a run without the lock says so before its Excel exists.
+        return [] if new and _another_run_starts_unlocked() else new
+
+    @contextmanager
+    def _noting_new_excels(self) -> Iterator[None]:
+        """While Excel starts, record it the moment its process exists. A worker ended in the
+        middle of that (Stop, a time-out) has no handle to it yet, and an Excel that lost its
+        caller stays in memory: the service closes what is on record here."""
+        progress = self.progress
+        if progress is None or not self._owns_start:
+            yield
+            return
+        known = progress.excels()
+        started = threading.Event()
+
+        def watch() -> None:
+            while not started.wait(_START_WATCH_SECONDS):
+                try:
+                    progress.set_excels(known, self._own_new_excels())
+                except Exception as e:  # noqa: BLE001 — best effort, never the run's failure
+                    logger.debug("Could not note the starting Excel: {}", e)
+
+        watcher = threading.Thread(target=watch, name="excel-start", daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            started.set()
+            watcher.join()
+        progress.set_excels(known, [self.excel_pid] if self.excel_pid else [])
+
+    def _close_failed_starts(self, keep: int | None = None) -> None:
+        """End the Excels that failed start attempts left behind (``keep``: the one we got).
+        Called inside the startup lock, and only after an attempt failed."""
+        try:
+            leftovers = [pid for pid in self._own_new_excels() if pid != keep]
+        except Exception as e:  # noqa: BLE001 — tidying up must not fail the start
+            logger.debug("Could not look for leftover Excels: {}", e)
+            return
+        for pid in leftovers:
+            logger.warning("Closing EXCEL.EXE pid {} left by a failed start", pid)
+            self._reap_pid(pid)
 
     def _resolve_excel_pid(self, before: dict[int, float]) -> int | None:
         """The EXCEL.EXE this run started — never a made-up number.
@@ -487,7 +619,9 @@ class ExcelRun:
             app: xw.App | None = None
             try:
                 app = xw.App(visible=False, add_book=False)
-                int(app.pid)  # force the COM attach now so a transient RPC error surfaces here
+                pid = int(app.pid)  # force the COM attach now so an RPC error surfaces here
+                if attempt > 1 and _is_excel(pid):  # else we can't tell which one is ours
+                    self._close_failed_starts(keep=pid)
                 return app
             except Exception as e:  # noqa: BLE001 — transient COM/RPC startup failure
                 last_error = e
@@ -500,13 +634,16 @@ class ExcelRun:
                     except Exception:  # noqa: BLE001
                         pass
                 if getattr(e, "hresult", e.args[0] if e.args else None) == -2147024891:
+                    self._close_failed_starts()
                     raise ExcelJobError(
                         f"Excel startup access denied (0x80070005) for {windows_identity()}. "
                         "Check Excel launch permissions for this service account; "
                         "this occurs before PI DataLink activation."
                     ) from e
                 if attempt < _APP_START_ATTEMPTS:
+                    # An Excel that is just slow is left to finish: it can serve the next try.
                     time.sleep(_APP_START_BACKOFF_SECONDS * attempt)
+        self._close_failed_starts()
         raise ExcelJobError(
             f"could not start Excel after {_APP_START_ATTEMPTS} attempts: {last_error}"
         )
@@ -559,11 +696,8 @@ class ExcelRun:
             except Exception as e:  # noqa: BLE001
                 logger.debug("app.quit failed: {}", e)
 
-            try:
-                app.kill()
-            except Exception as e:  # noqa: BLE001
-                logger.debug("app.kill failed: {}", e)
-
+        # Not app.kill(): it ends whatever process has the number xlwings noted, and that is
+        # not Excel's when Excel opened in another user's session.
         self.excel_pid_reaped = self._reap_pid(self.excel_pid)
 
         # Release proxies while this thread still has a COM apartment. Exception

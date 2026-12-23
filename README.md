@@ -789,7 +789,8 @@ Bound to `127.0.0.1` only.
 - **Excel isolation.** Only the worker imports `xlwings`. The service launches one worker
   subprocess per run and communicates via a request/result JSON file + exit code — never stdout.
 - **No ghost Excel.** Each worker uses a dedicated hidden Excel instance whose PID is captured
-  and force-reaped in `finally` (`quit` → `kill` → psutil verify). Excel is started by COM, not
+  and force-reaped in `finally` (`quit` → end that PID if it is still there); no other Excel is
+  ever closed (xlwings' own clean-up is switched off). Excel is started by COM, not
   as the worker's child, so on stop/timeout/shutdown the service kills the worker first, then
   each Excel the run recorded in `runs/<id>/progress.json` — only if PID, image name and
   create time all still match.
