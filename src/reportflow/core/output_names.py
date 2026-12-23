@@ -7,6 +7,7 @@ report. ``{sheet}`` is not expanded here — the worker resolves it per PDF.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 from reportflow.core import placeholders as ph
@@ -26,6 +27,12 @@ def expand_output_name(
     """Expand the placeholders of an output name (``{sheet}`` is left for the worker)."""
     values = ph.Values(now=now, job=job_name, run_id=run_id, workbook=workbook)
     return ph.expand(pattern, values, "file")
+
+
+def safe_sheet_name(name: str) -> str:
+    """A sheet's name inside its PDF's file name — the same as the worker makes it
+    (``worker/excel.py``), for the service, which must not import the Excel code."""
+    return re.sub(r'[\\/:*?"<>|]+', "_", name).strip() or "sheet"
 
 
 def overwrites_same_day(pattern: str) -> bool:

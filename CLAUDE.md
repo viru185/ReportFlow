@@ -166,6 +166,13 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   same workbook together (field: both hung) and nothing deadlocks. One run per job
   (`JobBusyError` → 409; the scheduler logs a skip). A waiting run's `waiting_for` is what the
   card shows. Purge must spare `inflight_run_ids()` — queued runs too.
+- **A run holds its OUTPUT names until its email is out (0.17.1).** Two jobs with one output
+  folder and no `{job}` in the Filename wrote the same files, and one job's recipients were
+  emailed the other's report. `_reserve_outputs` looks the names up and takes them in one go
+  (`_Slot.outputs`, under `_cv`), from submit to `_forget` — admission is released before
+  emailing, and the email reads the files. The later run gets `_<job name>` and a warning; with no
+  clash the names are exactly the configured ones. `_files_written` repeats the worker's naming
+  (a test compares them): change both together.
 - **Each run opens a PRIVATE COPY of its workbook (0.16).** A workbook open on someone's PC
   made runs open it read-only (133 runs on the customer server). `worker/private_copy.py`
   copies the last saved file to `runs/<id>/inputs/<n>/<same name>` (share-read works while it

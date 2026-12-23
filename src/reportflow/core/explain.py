@@ -319,6 +319,15 @@ _WARNINGS: list[_Rule] = [
         "jobs",
     ),
     _rule(
+        r"job “(?P<other>.+?)” was making “(?P<file>.+?)” at the same time — this run used "
+        r"“(?P<new>.+?)”(?P<more>(?: \(and \d+ more\))?) instead",
+        "“{other}” was making a file with the same name at the same time, so this run named its "
+        "report “{new}”{more}.",
+        "To keep the two jobs' files apart, edit one of them → Output and add {job} to the "
+        "Filename.",
+        "output",
+    ),
+    _rule(
         r"the mail server refused (?P<who>.+?) — the email reached (?P<n>\d+) of (?P<total>\d+)",
         "The mail server refused {who}, so only {n} of {total} people got the email.",
         "Check the address on the job's Email tab, or in Settings → Email groups. If they need "

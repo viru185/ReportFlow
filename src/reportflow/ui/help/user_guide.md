@@ -140,6 +140,10 @@ using the workbook's own print layout, hides the sheets marked Hide in Excel and
 
 - A custom name without `{time}`, `{datetime}` or `{run_id}` is overwritten by a second run on the
   same day — the editor warns about that.
+- Two **different jobs** may save to one folder under the same name. While both are running or
+  waiting, the second one gets its job's name added (*Action Plan_Upton.xlsx*), so nobody is ever
+  emailed the other job's report — the run says so under *Things to check*. Add `{job}` to the
+  Filename of one of them to keep their files apart every time.
 - Each run writes `<filename>.xlsx` per workbook, plus one `<filename>_<sheet>.pdf` per sheet with
   PDF ticked. With several workbooks, `_{workbook}` is added to the name automatically so their
   files never overwrite each other.

@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -35,7 +35,7 @@ from typing import Any
 from loguru import logger
 
 from reportflow.core import explain, paths
-from reportflow.core.config.models import AppConfig, JobConfig, stage_label
+from reportflow.core.config.models import AppConfig, JobConfig, WorkbookConfig, stage_label
 from reportflow.core.email import alerts, refused_text, refused_warning, send_report
 from reportflow.core.email.render import date_context, render_subject
 from reportflow.core.ipc import (
@@ -52,7 +52,12 @@ from reportflow.core.ipc import (
     write_request,
 )
 from reportflow.core.ipc.contract import StepState
-from reportflow.core.output_names import DEFAULT_OUTPUT_STEM, expand_output_name
+from reportflow.core.output_names import (
+    DEFAULT_OUTPUT_STEM,
+    expand_output_name,
+    safe_sheet_name,
+)
+from reportflow.core.placeholders import sanitize_file
 from reportflow.core.procs import kill_verified
 from reportflow.core.report_cleanup import delete_old_reports, record_run_files
 from reportflow.core.state import RunRecord, RunStore, RunTrigger
@@ -209,6 +214,65 @@ def resolve_output_paths(
     return resolved
 
 
+def _files_written(wb: WorkbookConfig, xlsx: Path, pdf: Path | None) -> list[Path]:
+    """Every file a run writes for one workbook, named as the worker names them
+    (``worker/runner.py::_validate_output_paths`` — a test compares the two)."""
+    files = [xlsx]
+    if any(s.excel for s in wb.sheets):
+        files.append(xlsx.with_name(f"{xlsx.stem}_email.xlsx"))
+    if pdf is not None and wb.pdf_mode == "combined":
+        files.append(xlsx.with_suffix(".pdf"))
+    elif pdf is not None:
+        names = [safe_sheet_name(s.name) for s in wb.sheets if s.pdf]
+        files += [Path(str(pdf).replace("{sheet}", name)) for name in names]
+    return files
+
+
+_LONGEST_PATH = 218  # Excel can't save to a longer one
+
+
+def _keep_apart(
+    job: JobConfig, outputs: list[tuple[Path, Path | None]], held: Mapping[str, str]
+) -> tuple[list[tuple[Path, Path | None]], frozenset[str], list[str]]:
+    """``outputs`` without a file another run is going to write (``held``: its key -> that
+    run's job). A workbook whose names are taken gets ``_<job name>`` added, then ``_2``…
+
+    Returns the paths to use, the key of every file they lead to, and one run warning per
+    other job (``explain`` says it plainly). Nothing held: the paths exactly as they came."""
+    outputs = list(outputs)
+    keys = [
+        {_file_key(f) for f in _files_written(wb, xlsx, pdf)}
+        for wb, (xlsx, pdf) in zip(job.workbooks, outputs, strict=True)
+    ]
+    renamed: dict[str, list[tuple[str, str]]] = {}
+    for i, (wb, (xlsx, pdf)) in enumerate(zip(job.workbooks, outputs, strict=True)):
+        clash = next((f for f in _files_written(wb, xlsx, pdf) if _file_key(f) in held), None)
+        if clash is None:
+            continue
+        taken = set(held).union(*keys)
+        stem, n = f"{xlsx.stem}_{sanitize_file(job.name)}", 1
+        while True:
+            name = stem if n == 1 else f"{stem}_{n}"
+            new_pdf = xlsx.with_name(f"{name}_{{sheet}}.pdf") if pdf is not None else None
+            files = _files_written(wb, xlsx.with_name(f"{name}.xlsx"), new_pdf)
+            if n == 1 and max(len(str(f)) for f in files) > _LONGEST_PATH:
+                stem, n = xlsx.stem, 2  # a long folder and job name: just number it
+                continue
+            if taken.isdisjoint(map(_file_key, files)):
+                break
+            n += 1
+        outputs[i], keys[i] = (files[0], new_pdf), {_file_key(f) for f in files}
+        renamed.setdefault(held[_file_key(clash)], []).append((clash.name, files[0].name))
+    warnings = []
+    for other, names in renamed.items():
+        more = f" (and {len(names) - 1} more)" if len(names) > 1 else ""
+        warnings.append(
+            f"job “{other}” was making “{names[0][0]}” at the same time — this run used "
+            f"“{names[0][1]}”{more} instead"
+        )
+    return outputs, frozenset[str]().union(*keys), warnings
+
+
 class JobBusyError(RuntimeError):
     """The job already has a run waiting or running — one run per job at a time."""
 
@@ -249,6 +313,7 @@ class _Slot:
     trigger: RunTrigger
     files: frozenset[str] = frozenset()
     file_names: dict[str, str] = field(default_factory=dict)  # key -> file name for messages
+    outputs: frozenset[str] = frozenset()  # 0.17.1: every file it will write (_keep_apart)
     group: str | None = None
     phase: str = "queued"  # queued | starting | running | stopping | finishing
     admitted: bool = False
@@ -604,7 +669,8 @@ class Launcher:
             now = datetime.now()
             run_dir = paths.run_dir(run_id)
             run_dir.mkdir(parents=True, exist_ok=True)
-            request = self._build_request(config, job, run_id, run_dir, now, is_test=is_test)
+            outputs, warnings = self._reserve_outputs(slot, job, now)
+            request = self._build_request(config, job, run_id, run_dir, outputs, is_test=is_test)
             record = RunRecord(
                 run_id=run_id,
                 job_name=job.name,
@@ -613,12 +679,35 @@ class Launcher:
                 is_test=is_test,
                 started_at=now.isoformat(timespec="seconds"),
                 worker_log_path=str(request.log_path),
+                warnings=warnings,
             )
             self.run_store.upsert(record)
         except BaseException:
             self._forget(slot)
             raise
         return slot, request, record
+
+    def _reserve_outputs(
+        self, slot: _Slot, job: JobConfig, now: datetime
+    ) -> tuple[list[tuple[Path, Path | None]], list[str]]:
+        """This run's output paths, its alone until ``_forget``, and what to tell about them.
+
+        Two jobs can come to the same file names (one folder, no {job} in the Filename): in
+        flight together they wrote the same files, and one job's recipients got the other's
+        report (0.17.1). Held from here — before the run waits — until its email is out: the
+        email reads the files after the next run was let in. Looked up and taken in one go."""
+        outputs = resolve_output_paths(job, run_id=slot.run_id, now=now)
+        with self._cv:
+            held = {
+                key: other.job_name
+                for other in self._slots.values()
+                if other is not slot
+                for key in other.outputs
+            }
+            outputs, slot.outputs, warnings = _keep_apart(job, outputs, held)
+        for warning in warnings:
+            logger.warning("Run {} ({!r}): {}", slot.run_id, job.name, warning)
+        return outputs, warnings
 
     def _run_slot(
         self,
@@ -660,6 +749,7 @@ class Launcher:
             step.model_copy(update={"ended": record.finished_at, "state": "stopped"})
             for step in _wait_steps(slot, record.started_at)
         ]
+        record.warnings = []  # they are about its file names, and it never wrote a file
         if slot.stop_by is not None:
             record.status = RunStatus.STOPPED
             record.error_summary = (
@@ -682,12 +772,11 @@ class Launcher:
         job: JobConfig,
         run_id: str,
         run_dir: Path,
-        now: datetime,
+        outputs: list[tuple[Path, Path | None]],
         *,
         is_test: bool,
     ) -> WorkerRequest:
         timeout = job.timeout_seconds or config.app.default_timeout_seconds
-        outputs = resolve_output_paths(job, run_id=run_id, now=now)
         workbooks = [
             WorkbookTask(
                 input_excel_path=wb.input_excel_path,
@@ -887,7 +976,7 @@ class Launcher:
             record.output_xlsx = record.output_xlsx_paths[0] if record.output_xlsx_paths else None
             record.pdf_paths = [str(p) for p in result.pdf_paths]
             record.attachment_paths = [str(p) for p in result.attachment_paths]
-            record.warnings = list(result.warnings)
+            record.warnings = [*record.warnings, *result.warnings]  # its own: _keep_apart
             if result.duration_seconds is not None:
                 # Prefer the worker's own measurement over the launcher-bracket fallback.
                 record.duration_seconds = result.duration_seconds

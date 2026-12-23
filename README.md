@@ -149,7 +149,9 @@ Click **+ New Job**. The editor is organized in sections:
   placeholder of the email (`{month-1}`, `{date:dd.mm.yyyy}` — see the template section below;
   characters Windows forbids become `-`). With several workbooks
   `_{workbook}` is added automatically. Each run writes `<name>.xlsx` per workbook plus one
-  `<name>_<sheet>.pdf` per sheet with PDF ticked.
+  `<name>_<sheet>.pdf` per sheet with PDF ticked. Two jobs in flight whose reports would get the
+  same names in one folder never share a file: the later one gets `_<job name>` added and a
+  warning.
 - **Each run creates** — a card listing every file a run makes with its real name: where it is
   saved, the full copy (*kept on disk*), the Excel attachment and the PDFs (*emailed*); with
   several workbooks, pick which one to show ("one set per workbook"). It warns when a custom name
