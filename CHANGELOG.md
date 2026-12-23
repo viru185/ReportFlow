@@ -1,6 +1,54 @@
 # Changelog
 
 All notable changes to ReportFlow are documented here.
+## [0.17.1] - 2026-12-23
+
+### Bug Fixes
+- Enter in a recipient box never adds a lookalike
+- Later during an update download no longer ends the app
+- Read custom schedules as standard cron, so 1 is Monday
+- Refuse custom rules that can't run, show saved ones
+- Keep every saved rule that ran on the right dates
+- Name the days of weekday numbers after the update
+- A job action reaches the job it names, whatever is in the name
+- Braces in a sheet name no longer empty the dashboard
+- A settings file changed by hand never stops the service
+- Nothing is saved over a settings file that can't be read
+- No email group is edited while the settings file can't be read
+- A run names the recipients the mail server refused
+- Two jobs running at once never share report files
+- A run cut off by the service stopping still sends its alert
+- A scheduled start that never happened is recorded and alerted
+- Starts come in a fixed order, and none is lost on the way
+- The run history follows a run until its emails are out
+- A weekend switched off no longer drops a failure alert
+- Never close other Excel programs
+- Treat a chart on its own tab like a sheet
+- A logo no longer hides an empty data sheet
+- Export PDFs when a hidden tab is selected with others
+- Say only where a chart on its own tab is really broken
+- Send a chart page with blank formulas with a warning
+- No errors from a window that was just closed
+- A chart on its own tab without its data is not a success
+- Never save settings that could not be loaded
+- A closed run history stops asking, and shows sheet names as they are
+- Keep a clashing report off source workbooks, and alerts to one each
+- Say it plainly for sheets with an apostrophe in their name too
+- Always alert when ReportFlow couldn't start a report
+
+### Chores
+- Prepare 0.17.1
+
+### Documentation
+- Weekday numbers, refused rules and the Schedule problem line
+- What's new 0.17.1
+
+### Tests
+- Give the fake worker time to start on a busy computer
+- The stand-in Excel answers the empty-sheet check
+- Never end an Excel that has the developer's add-ins loaded
+- Run the two tests that end an Excel by force only when asked
+
 ## [0.17.0] - 2026-12-17
 
 ### Bug Fixes
