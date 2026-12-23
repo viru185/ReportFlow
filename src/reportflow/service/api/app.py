@@ -16,6 +16,7 @@ from loguru import logger
 from pydantic import BaseModel, EmailStr, Field
 
 from reportflow import __version__
+from reportflow.core import cron as cron_rules
 from reportflow.core import explain, paths, secrets
 from reportflow.core.config.loader import ConfigError, load_config, save_config
 from reportflow.core.config.models import RECIPIENT_FIELDS, AppConfig, JobConfig
@@ -346,6 +347,8 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
             # Who "Move to production" will email: groups expanded, each address once.
             "prod_recipients": resolve(job.prod, svc().config.email.groups).all_addresses(),
             "schedule_crons": job.schedule_crons,
+            # Saved rules that can't run, in plain words: the service skips them, the card says so.
+            "schedule_problems": cron_rules.problems(job.schedule_crons),
             "workbook_count": len(job.workbooks),
             "sheet_count": len(job.sheet_names),
             "next_run_at": next_runs.get(job.name),
@@ -562,6 +565,7 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
         logger.info("API: create job {!r}", job.name)
         if svc().config.job(job.name) is not None:
             raise HTTPException(status_code=409, detail=f"job already exists: {job.name}")
+        _refuse_bad_rules(job.schedule_crons)
         jobs = [*svc().config.jobs, job]
         _save_jobs_or_400(svc(), jobs)
         return {"ok": True, "name": job.name}
@@ -585,6 +589,9 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
         email template follow the new name."""
         logger.info("API: update job {!r}", name)
         current = _require_job(name)
+        # Only rules that are new here: a job saved with a bad one (0.17.0 took any) must still
+        # pause, resume, rename and take every other change.
+        _refuse_bad_rules([c for c in job.schedule_crons if c not in current.schedule_crons])
         if job.name == current.name:
             jobs = [job if j.name.casefold() == name.casefold() else j for j in svc().config.jobs]
             _save_jobs_or_400(svc(), jobs)
@@ -852,6 +859,13 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
         return {"ok": True, "bundle": str(bundle)}
 
     return app
+
+
+def _refuse_bad_rules(crons: list[str]) -> None:
+    """400 for a schedule rule that can't run — it used to be saved and never start the job."""
+    problems = cron_rules.problems(crons)
+    if problems:
+        raise HTTPException(status_code=400, detail=problems[0])
 
 
 def _save_jobs_or_400(state: ServiceState, jobs: list[JobConfig]) -> None:

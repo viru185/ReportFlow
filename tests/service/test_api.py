@@ -145,6 +145,76 @@ def test_summary_reports_next_run_for_scheduled_jobs(client):
     assert summary["next_run_at"] is None
 
 
+def test_a_schedule_rule_that_cant_run_is_refused_in_plain_words(client):
+    """It used to be saved (201) and then never start the job, without a word on screen."""
+    from datetime import datetime
+
+    c, tmp_path = client
+    _make_wb(tmp_path / "t.xlsx")
+    good = dict(_job_payload(tmp_path), schedule_crons=["0 6 * * 1"])
+    bad = dict(good, schedule_crons=["0 6 * * 1", "0 25 * * *"])
+    says = "“0 25 * * *” — the hour (2nd part) must be 0-23, not “25”."
+
+    refused = c.post("/jobs", json=bad)
+    assert (refused.status_code, refused.json()["detail"]) == (400, says)
+    assert c.get("/jobs").json() == []
+
+    assert c.post("/jobs", json=good).status_code == 201
+    refused = c.put("/jobs/daily", json=bad)
+    assert (refused.status_code, refused.json()["detail"]) == (400, says)
+    refused = c.put("/jobs/daily", json=dict(good, schedule_crons=["0 6 31 2 *"]))
+    assert refused.status_code == 400 and "no day 31 in month 2" in refused.json()["detail"]
+
+    [summary] = c.get("/jobs").json()
+    assert summary["schedule_crons"] == ["0 6 * * 1"] and summary["schedule_problems"] == []
+    assert datetime.fromisoformat(summary["next_run_at"]).strftime("%a") == "Mon"  # 1 = Monday
+
+
+def test_a_job_saved_with_a_bad_rule_keeps_taking_every_other_change(client):
+    """0.17.0 saved any rule. Such a job must load, say what is wrong and stay usable: only
+    rules that are new are checked, or pausing it would fail too."""
+    from reportflow.core.config.loader import load_config
+    from reportflow.core.config.models import JobConfig
+
+    c, tmp_path = client
+    _make_wb(tmp_path / "t.xlsx")
+    svc = c.app.state.svc
+    rules = ["0 25 * * *", "0 6 * * MON", "0 6 ? * *"]
+    stored = dict(_job_payload(tmp_path), schedule_crons=rules)
+    other = dict(_job_payload(tmp_path), name="other", schedule_crons=["0 7 * * *"])
+    svc.save_jobs([JobConfig.model_validate(stored), JobConfig.model_validate(other)])
+    assert [j.name for j in load_config().jobs] == ["daily", "other"]  # one rule, not every job
+
+    def summary(name="daily"):
+        return next(j for j in c.get("/jobs").json() if j["name"] == name)
+
+    hour, question = summary()["schedule_problems"]
+    assert "the hour (2nd part) must be 0-23" in hour and "write * instead of ?" in question
+    assert summary()["next_run_at"]  # the good rule still runs
+    assert summary("other")["schedule_problems"] == []
+
+    def change(**fields):
+        job = c.get("/jobs/daily").json()["job"]
+        return c.put("/jobs/daily", json={**job, **fields})
+
+    assert change(enabled=False).status_code == 200  # Pause
+    assert len(summary()["schedule_problems"]) == 2 and summary()["next_run_at"] is None
+    assert change(enabled=True).status_code == 200  # Resume
+    assert change(notes="edited").status_code == 200
+    assert change(schedule_crons=rules[:2]).status_code == 200  # dropping a rule
+    assert c.post("/jobs/daily/stage", json={"stage": "live"}).status_code == 200
+    assert c.post("/jobs/reorder", json={"names": ["other", "daily"]}).status_code == 200
+    assert c.put("/jobs/daily/email-template", json={"content": "<p>x</p>"}).status_code == 200
+    assert change(schedule_crons=["0 25 * * *", "0 26 * * *"]).status_code == 400  # a new one
+    assert change(name="renamed").status_code == 200
+    assert len(summary("renamed")["schedule_problems"]) == 1
+
+    job = c.get("/jobs/renamed").json()["job"]
+    fixed = c.put("/jobs/renamed", json={**job, "schedule_crons": ["0 5 * * *"]})
+    assert fixed.status_code == 200 and summary("renamed")["schedule_problems"] == []
+    assert c.delete("/jobs/renamed").status_code == 200
+
+
 def _wait_done(c, run_id: str) -> str:
     for _ in range(50):
         status = c.get(f"/runs/{run_id}").json()["status"]

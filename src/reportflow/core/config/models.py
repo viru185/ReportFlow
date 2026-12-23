@@ -412,7 +412,9 @@ class JobConfig(_Base):
     @field_validator("schedule_crons")
     @classmethod
     def _cron_shapes(cls, v: list[str]) -> list[str]:
-        # Light structural check only; the service does full validation via APScheduler.
+        # The shape only. This also runs when the file is loaded, where one bad rule would
+        # reject every job — so what a rule means is checked where it is written: in the editor
+        # and in the service's create/update calls (core/cron.py).
         cleaned: list[str] = []
         for expr in v:
             expr = expr.strip()

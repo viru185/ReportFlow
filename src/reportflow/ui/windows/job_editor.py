@@ -1590,6 +1590,7 @@ class JobEditorDialog(FormDialog):
             if problem.widget is not None:
                 set_field_error(problem.widget, problem.message, problem.help)
                 self._problem_widgets.append(problem.widget)
+        self.schedule.mark_problems()  # its cards show their own
         workbook = next((p for p in problems if p.tab == _TAB_GENERAL and p.widget is None), None)
         if workbook is not None:
             anchor = workbook.help or "jobs"
@@ -1609,7 +1610,7 @@ class JobEditorDialog(FormDialog):
             if first.widget is not None:
                 first.widget.setFocus()
             elif first.tab == _TAB_SCHEDULE:
-                self.schedule.reveal_problem()  # the clashing card is outlined; show it
+                self.schedule.reveal_problem()  # the card is outlined; show it
 
     def _recheck_soon(self, *_: object) -> None:
         if self._showing_problems:
@@ -1692,8 +1693,14 @@ class JobEditorDialog(FormDialog):
         """What Save would store, so Cancel only asks when something real changed.
 
         Sheets compare by name: reading a workbook may reorder or add (unticked) rows,
-        which is not an edit."""
-        data = self.payload()
+        which is not an edit. A schedule that can't be saved compares as it stands on screen:
+        opening a job stored with a bad rule is no edit, and with one, a change on another tab
+        still is (it used to be dropped without asking)."""
+        try:
+            crons = self.schedule.to_crons()
+        except ValueError:
+            crons = self.schedule.on_screen()
+        data = self.payload(crons)
         for wb in data["workbooks"]:
             wb["sheets"] = sorted(wb["sheets"], key=lambda s: s["name"])
         data["_template"] = [self._template_html, self._template_link]
@@ -1701,7 +1708,8 @@ class JobEditorDialog(FormDialog):
         return json.dumps(data, sort_keys=True, default=str)
 
     # -- payload -----------------------------------------------------------------
-    def payload(self) -> dict[str, Any]:
+    def payload(self, crons: list[str] | None = None) -> dict[str, Any]:
+        """What Save sends. ``crons`` stands in for the schedule (see :meth:`dirty_key`)."""
         data: dict[str, Any] = {
             "name": self.name.text().strip(),
             "enabled": self.enabled.isChecked(),
@@ -1725,7 +1733,7 @@ class JobEditorDialog(FormDialog):
                 self.delete_days.value() if self.delete_old.isChecked() else None
             ),
             "freeze_values": self.freeze.isChecked(),
-            "schedule_crons": self.schedule.to_crons(),
+            "schedule_crons": self.schedule.to_crons() if crons is None else crons,
             "timeout_seconds": self._timeout_seconds(),
             "concurrency_group": self.group.text().strip() or None,
             "post_refresh_wait_seconds": self.post_refresh_wait.value(),

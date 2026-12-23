@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from reportflow.core import cron as cron_rules
 from reportflow.ui.feedback import flash, repolish
 from reportflow.ui.kit import (
     Button,
@@ -44,6 +45,7 @@ from reportflow.ui.schedule_compile import (
     describe,
     find_conflicts,
     parse_crons,
+    problem_lines,
 )
 from reportflow.ui.widgets import FlowLayout
 
@@ -249,17 +251,24 @@ class _RuleRow(QFrame):
         lay.addWidget(self.times_row)
 
         self.cron_edit = QPlainTextEdit("\n".join(rule.crons))
-        self.cron_edit.setPlaceholderText("0 6 * * MON-FRI\n30 18 1,15 * *")
+        self.cron_edit.setPlaceholderText(
+            "minute hour day month weekday, for example\n0 6 * * MON-FRI\n30 18 1,15 * *"
+        )
         self.cron_edit.setToolTip(
-            "One cron expression per line: minute hour day-of-month month day-of-week."
+            "One rule per line: minute hour day-of-month month day-of-week.\n"
+            "Weekdays: MON-SUN, or a number (0 or 7 = Sunday, 1 = Monday).\n"
+            "A day and a weekday together must both match: 0 6 1-7 * MON runs on the first "
+            "Monday of the month."
         )
         self.cron_edit.setMaximumHeight(70)
         self.cron_edit.textChanged.connect(self.changed)
         lay.addWidget(self.cron_edit)
 
-        # Shown when this schedule clashes with one above it (see find_conflicts).
+        # Shown when this schedule clashes with one above it (see find_conflicts) or a custom
+        # rule in it can't run. It quotes what was typed, so never as rich text.
         self.conflict = QLabel("")
         self.conflict.setObjectName("fieldError")
+        self.conflict.setTextFormat(Qt.TextFormat.PlainText)
         self.conflict.setWordWrap(True)
         self.conflict.hide()
         lay.addWidget(self.conflict)
@@ -476,8 +485,10 @@ class ScheduleWidget(QWidget):
         self._set_summary_state("")
         self.summary.setText(describe(crons) if crons else "Manual only — no scheduled runs")
 
-    def _show_conflicts(self) -> int:
-        """Mark each schedule that clashes with one above it; returns how many do."""
+    def _show_conflicts(self, *, typing_too: bool = False) -> int:
+        """Mark each schedule that clashes with one above it, or holds a custom rule that can't
+        run; returns how many clash. A rule still being typed isn't marked yet — the overview
+        already says what it lacks — unless ``typing_too`` (Save)."""
         rules: list[ScheduleRule] = []
         rows: list[_RuleRow] = []
         for row in self._rows:
@@ -488,15 +499,22 @@ class ScheduleWidget(QWidget):
                 row.set_conflict("")  # its own problem is reported by the summary
         found = {c.rule: c.message for c in find_conflicts(rules)}
         for i, row in enumerate(rows):
-            row.set_conflict(found.get(i, ""))
+            half_typed = row.cron_edit.hasFocus() and not row.conflict.text() and not typing_too
+            own = "" if half_typed else problem_lines(cron_rules.problems(rules[i].crons))
+            row.set_conflict(found.get(i) or own)
         return len(found)
 
+    def mark_problems(self) -> None:
+        """Outline every schedule that can't be saved, also one that is still being typed."""
+        self._show_conflicts(typing_too=True)
+
     def problem_row(self) -> _RuleRow | None:
-        """The first schedule outlined as a clash, if any."""
+        """The first schedule outlined in red, if any."""
         return next((row for row in self._rows if row.conflict.text()), None)
 
     def reveal_problem(self) -> None:
-        """Scroll the first clashing schedule into view and focus its kind."""
+        """Scroll the first outlined schedule into view and focus what has to change in it: a
+        custom schedule's rules, any other's kind."""
         row = self.problem_row()
         if row is None:
             return
@@ -505,7 +523,7 @@ class ScheduleWidget(QWidget):
             parent = parent.parentWidget()
         if isinstance(parent, QScrollArea):
             parent.ensureWidgetVisible(row, 0, 24)
-        row.kind.setFocus()
+        (row.cron_edit if row.kind.currentData() == "cron" else row.kind).setFocus()
 
     def _set_summary_state(self, state: str) -> None:
         self.summary.setProperty("state", state)
@@ -523,6 +541,22 @@ class ScheduleWidget(QWidget):
     def to_crons(self) -> list[str]:
         """Compile every rule; raises ValueError with a user-facing message."""
         return compile_rules(self.to_rules())
+
+    def on_screen(self) -> list[str]:
+        """The cards as they stand, right or wrong (never raises): what the editor compares to
+        see whether anything was changed while :meth:`to_crons` refuses them."""
+        return [
+            repr(
+                (
+                    row.kind.currentData(),
+                    row.times(),
+                    [day for day, toggle in row.weekday_checks.items() if toggle.isChecked()],
+                    row.month_days.text(),
+                    row.cron_edit.toPlainText(),
+                )
+            )
+            for row in self._rows
+        ]
 
     def load(self, crons: list[str]) -> None:
         for row in list(self._rows):

@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
+from reportflow.core import cron as cron_rules
+
 RuleKind = Literal["daily", "weekly", "monthly", "cron"]
 
 WEEKDAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
@@ -58,9 +60,14 @@ def _rule_fields(rule: ScheduleRule) -> tuple[str, str]:
 
 
 def compile_rule(rule: ScheduleRule) -> list[str]:
-    """One rule -> its cron expressions (one per run-time)."""
+    """One rule -> its cron expressions (one per run-time).
+
+    A custom line that can't run raises too: the service would skip it and nobody would know."""
     if rule.kind == "cron":
-        return [c.strip() for c in rule.crons if c.strip()]
+        crons = [c.strip() for c in rule.crons if c.strip()]
+        for cron in crons:
+            cron_rules.parse(cron)
+        return crons  # as typed
     times = _validate_times(rule.times)
     if not times:
         raise ValueError(f"the {rule.kind} schedule needs at least one run time (HH:MM)")
@@ -176,7 +183,7 @@ def compile_rules(rules: list[ScheduleRule]) -> list[str]:
 def _preset_signature(cron: str) -> tuple[RuleKind, tuple[str, str], str] | None:
     """``(kind, (dom, dow), "HH:MM")`` when a cron is one run-time of a preset rule."""
     fields = cron.split()
-    if len(fields) != 5:
+    if len(fields) != 5 or cron_rules.problems([cron]):  # one that can't run stays as typed
         return None
     minute, hour, dom, month, dow = fields
     if month != "*" or not minute.isdigit() or not hour.isdigit():
@@ -253,6 +260,13 @@ def describe(crons: list[str]) -> str:
     if not rules:
         return "Manual"
     return "; ".join(describe_rule(r) for r in rules)
+
+
+def problem_lines(problems: list[str], most: int = 5) -> str:
+    """The rules that can't run, a line each, for a label or tooltip. Cut short: a whole page
+    pasted by mistake must not fill the screen."""
+    more = [f"… and {len(problems) - most} more"] if len(problems) > most else []
+    return "\n".join([*problems[:most], *more])
 
 
 def friendly_time(iso: str | None, now: datetime | None = None) -> str | None:

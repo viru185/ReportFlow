@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from reportflow.ui.schedule_compile import ScheduleRule, compile_rules, describe, parse_crons
+from reportflow.ui.schedule_compile import (
+    ScheduleRule,
+    compile_rules,
+    describe,
+    parse_crons,
+    problem_lines,
+)
 
 
 def test_manual_round_trip():
@@ -220,3 +226,26 @@ def test_a_repeated_day_in_one_monthly_card_is_not_a_clash():
     from reportflow.ui.schedule_compile import find_conflicts
 
     assert find_conflicts([ScheduleRule(kind="monthly", times=["06:00"], month_days=[1, 1])]) == []
+
+
+# -- custom rules (0.17.1) ---
+
+
+def test_a_custom_rule_is_kept_as_typed_and_refused_when_it_cant_run():
+    good = ["0 6 * * 1-5", "0 6 1-7 * MON", "0 6 last * *"]
+    assert compile_rules([ScheduleRule(kind="cron", crons=[*good, "  "])]) == good
+    with pytest.raises(ValueError, match=r"“0 25 \* \* \*” — the hour \(2nd part\) must be 0-23"):
+        compile_rules([ScheduleRule(kind="cron", crons=[*good, "0 25 * * *"])])
+
+
+def test_a_page_pasted_by_mistake_lists_only_its_first_problems():
+    assert problem_lines(["a", "b"]) == "a\nb"
+    lines = problem_lines([str(i) for i in range(2000)]).splitlines()
+    assert lines == ["0", "1", "2", "3", "4", "… and 1995 more"]
+
+
+def test_a_saved_rule_that_cant_run_never_breaks_the_screens():
+    odd = ["\u00b2 6 * * *", "0 6 \u00b9 * *", "0 6 " + "9" * 5000 + " * *"]  # int() refuses these
+    for cron in ["0 25 * * *", "0 6 ? * MON", "x x x x x", *odd]:
+        assert parse_crons([cron])[0].crons == [cron]
+        assert describe([cron]) == f"Cron: {cron}"

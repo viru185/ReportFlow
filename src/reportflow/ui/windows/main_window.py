@@ -41,7 +41,7 @@ from reportflow.ui.assets import asset_icon, logo_pixmap
 from reportflow.ui.feedback import restore_geometry, save_geometry, toast
 from reportflow.ui.fs_util import reveal, save_start_path
 from reportflow.ui.kit import Button, ElidedLabel, IconButton, Menu, Reorder, ScrollArea, Tag
-from reportflow.ui.schedule_compile import ago_text, describe, friendly_time
+from reportflow.ui.schedule_compile import ago_text, describe, friendly_time, problem_lines
 from reportflow.ui.style import (
     card_frame,
     connection_pill,
@@ -528,6 +528,21 @@ class MainWindow(QMainWindow):
             todo = job.get("last_todo") or ""
             why.setToolTip(f"{headline}\n\n{todo}\n\nLogs (⋯) has what happened, step by step.")
             info.addWidget(why)
+        schedule_problems = job.get("schedule_problems") or []
+        if schedule_problems:
+            # The service skips a rule that can't run: its runs just don't come, and with another,
+            # good rule in the job even "next: …" looks fine — so the card has to say it.
+            text = f"Schedule problem: {schedule_problems[0]} Edit the job to fix it."
+            skipped = ElidedLabel(text, mode=Qt.TextElideMode.ElideRight, max_hint=2000)
+            skipped.setObjectName("jobScheduleProblem")
+            skipped.setTextFormat(Qt.TextFormat.PlainText)  # it quotes the rule as typed
+            skipped.setProperty("tone", "warning")
+            skipped.setToolTip(
+                "The job never runs on a schedule rule that can't be used:\n"
+                f"{problem_lines(schedule_problems)}\n\n"
+                "To fix it, edit the job and open the Schedule tab."
+            )
+            info.addWidget(skipped)
         lay.addLayout(info, 1)
         if running:
             # Elapsed time rides the dashboard's existing refresh timer.
