@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from reportflow import __about__ as about
 from reportflow.core import paths
+from reportflow.ui import threads
 from reportflow.ui.api_client import ApiClient, ApiError
 from reportflow.ui.assets import asset_icon, logo_pixmap
 from reportflow.ui.feedback import repolish, toast
@@ -33,7 +34,6 @@ from reportflow.ui.kit import Button, PathLabel, Tag
 from reportflow.ui.widgets import section_title
 
 _FETCH_TIMEOUT = 4.0  # seconds: About must never hang on a stopped service
-_RUNNING: set[_FactsThread] = set()  # fetches still in flight (kept alive until finished)
 
 
 def _windows_text() -> str:
@@ -206,14 +206,10 @@ class AboutDialog(QDialog):
 
         if api is not None:
             # Not a child of the dialog: closing About mid-fetch must neither wait for the
-            # service nor destroy a running thread (Qt aborts on that). The thread finishes
-            # on its own; a closed dialog simply no longer receives the answer.
+            # service nor destroy a running thread (see ui/threads.py).
             thread = _FactsThread(api)
-            _RUNNING.add(thread)
             thread.done.connect(self._show_facts)
-            thread.finished.connect(lambda t=thread: _RUNNING.discard(t))
-            thread.finished.connect(thread.deleteLater)
-            thread.start()
+            threads.start(thread)
         else:
             self._show_facts({"error": "not connected"})
 

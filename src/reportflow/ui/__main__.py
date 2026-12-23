@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import sys
 
 from PySide6.QtWidgets import QApplication
 
 from reportflow import __about__ as about
 from reportflow.core.logging_setup import configure_logging, reconfigure
+from reportflow.ui import threads
 from reportflow.ui.assets import app_icon
 from reportflow.ui.style import apply_theme
 from reportflow.ui.windows.main_window import MainWindow
@@ -49,7 +52,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     window = MainWindow()
     window.show()
-    return app.exec()
+    code = app.exec()
+    if not threads.finish():
+        # A request is still waiting for a server that doesn't answer. Returning would destroy
+        # its running thread, which Windows reports as a crash: end the process here instead,
+        # with no clean-up at all (os._exit still runs Qt's, and that can crash too).
+        logger.info("Closed while a background request was still waiting for its server")
+        logger.complete()  # the log is written by another thread: let it catch up first
+        os.kill(os.getpid(), signal.SIGTERM)
+    return code
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ from typing import Any
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import QCompleter, QHBoxLayout, QLabel, QLineEdit, QWidget
 
+from reportflow.ui import threads
 from reportflow.ui.api_client import ApiError
 from reportflow.ui.assets import asset_icon
 from reportflow.ui.feedback import recall, remember, toast
@@ -21,7 +22,6 @@ from reportflow.ui.kit import Button, Popover, styled_completer
 from reportflow.ui.recipient_field import is_address
 
 _ADDRESS_KEY = "template/test_address"
-_RUNNING: set[_SendThread] = set()  # sends still in flight (kept alive until finished)
 
 
 class _SendThread(QThread):
@@ -127,11 +127,8 @@ class SendTestPopover(Popover):
         self.send_button.setEnabled(False)
         self.send_button.setText("Sending…")
         thread = _SendThread(self._send, {**self._payload(), "to": to})
-        _RUNNING.add(thread)
         thread.done.connect(lambda error, address=to: self._finished(address, error))
-        thread.finished.connect(lambda t=thread: _RUNNING.discard(t))
-        thread.finished.connect(thread.deleteLater)
-        thread.start()
+        threads.start(thread)
 
     def _finished(self, address: str, error: str) -> None:
         self.send_button.setEnabled(True)

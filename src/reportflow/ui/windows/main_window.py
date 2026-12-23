@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 from reportflow import __about__ as about
 from reportflow.core import paths
 from reportflow.core.ipc.contract import FAILURE_STATUSES
+from reportflow.ui import threads
 from reportflow.ui.api_client import ApiClient, ApiError
 from reportflow.ui.assets import asset_icon, logo_pixmap
 from reportflow.ui.feedback import restore_geometry, save_geometry, toast
@@ -96,6 +97,11 @@ def _live_line(active: dict[str, Any]) -> str:
 
 class _UpdateCheckThread(QThread):
     found = Signal(object)  # UpdateInfo
+
+    def __init__(self, *, silent: bool) -> None:
+        super().__init__()  # no parent: the app may be closed first (see ui/threads.py)
+        self.silent = silent  # not asked for by the user: say nothing when there is none
+        self.reported = False  # an update was found and shown
 
     def run(self) -> None:
         info = check_latest()
@@ -1057,22 +1063,22 @@ class MainWindow(QMainWindow):
         self._run_update_check(silent=False)
 
     def _run_update_check(self, *, silent: bool) -> None:
-        if self._update_thread is not None and self._update_thread.isRunning():
-            return
-        thread = _UpdateCheckThread(self)
+        if self._update_thread is not None:
+            return  # one is still waiting for its answer
+        thread = _UpdateCheckThread(silent=silent)
         thread.found.connect(self._on_update_found)
-        if not silent:
-            thread.finished.connect(lambda: self._notify_up_to_date(thread))
+        thread.finished.connect(self._on_update_checked)
         self._update_thread = thread
-        thread.start()
+        threads.start(thread)
 
-    def _notify_up_to_date(self, thread: _UpdateCheckThread) -> None:
+    def _on_update_checked(self) -> None:
+        thread, self._update_thread = self._update_thread, None
         # Manual check with no newer version found -> tell the user explicitly.
-        if not getattr(thread, "_reported", False):
+        if thread is not None and not thread.silent and not thread.reported:
             toast(self, f"You're on the latest version ({about.VERSION}).", "success")
 
     def _on_update_found(self, info: UpdateInfo) -> None:
         logger.info("Update available: v{} (current v{})", info.version, about.VERSION)
         if self._update_thread is not None:
-            self._update_thread._reported = True  # type: ignore[attr-defined]
+            self._update_thread.reported = True
         UpdateDialog(info, self).exec()

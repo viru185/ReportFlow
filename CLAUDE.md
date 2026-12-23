@@ -308,8 +308,10 @@ Repo: `github.com/viru185/ReportFlow` · Inno AppId `{7F3C6A20-9B4E-4E2A-9C1D-RE
 - **Never let QCompleter handle Enter in a field that rebuilds its model on change.** It
   forwards Return to the line edit (editingFinished) and then completes a remembered row number
   — after the first add rebuilt the list, the next address had moved into that row (0.13: one
-  Enter added two people). `RecipientField` filters the popup's Return/Enter/Tab itself (picks
-  the highlighted row, or row 0), and commits typed text on FocusOut, not editingFinished.
+  Enter added two people). `RecipientField` filters the popup's Return/Enter/Tab itself, and
+  commits typed text on FocusOut, not editingFinished. `_enter_row()` decides what Enter adds and
+  is also what is drawn highlighted: row 0 only for a part of a name, never for a whole address
+  (0.17.1: "ian.smith@…" + Enter added brian.smith@…).
 
 - **Feedback, `ui/feedback.py`.** Information and success → `toast()` (fades, stacks, optional
   Undo action). Validation → `set_field_error(widget, message, help_anchor)` under the field
@@ -359,8 +361,9 @@ Repo: `github.com/viru185/ReportFlow` · Inno AppId `{7F3C6A20-9B4E-4E2A-9C1D-RE
   shows it and Save refuses. Weekly-vs-monthly dates that only sometimes meet are allowed — the
   service's `SchedulerService._fire` starts a job at most once per minute.
 - **Send test email:** `POST /email/send-test` → `core.email.sender.send_template_test` (sample
-  context like the preview, `[TEST]` subject, no attachments). The UI sends on a parentless
-  QThread kept in a module set (closing the editor must not destroy a running thread).
+  context like the preview, `[TEST]` subject, no attachments). The UI sends on a
+  parentless QThread started with `ui/threads.py::start` (as every QThread must be: destroying a
+  running one ends the app without a word — *Later* during an update download did).
 - **Placeholders (0.17): one registry, `core/placeholders.py`** — name, group, value, default
   format per target (`file` / `text`), presets. `{name}`, `{name±N}` (in the placeholder's unit),
   `{name:format}` with Excel TEXT() codes. `OUTPUT_NAME_TOKENS` and `render.PLACEHOLDERS` are
