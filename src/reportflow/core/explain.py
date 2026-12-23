@@ -331,6 +331,20 @@ _WARNINGS: list[_Rule] = [
         "output",
     ),
     _rule(
+        r"chart tab (?P<q>['\"])(?P<sheet>.+?)(?P=q) reads from sheet "
+        r"(?P<p>['\"])(?P<source>.+?)(?P=p), which is not in",
+        "The chart “{sheet}” is broken in the emailed Excel file: the sheet it reads from, "
+        "“{source}”, isn't in that file.",
+        "Edit the job: tick “Email as Excel” and “Hide in Excel” for that sheet too.",
+        "attachments",
+    ),
+    _rule(
+        r"tab (?P<q>['\"])(?P<sheet>.+?)(?P=q) is not ticked but could not be removed",
+        "“{sheet}” isn't ticked, but Excel couldn't take it out of the emailed Excel file.",
+        "Unprotect the workbook (Review → Protect Workbook) — or tick it if it should be there.",
+        "attachments",
+    ),
+    _rule(
         r"workbook '(?P<name>[^']+)' failed — not attached",
         "{name} couldn't be built, so it was left out of the email.",
         "",

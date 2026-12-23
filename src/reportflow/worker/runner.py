@@ -45,6 +45,7 @@ from reportflow.worker.excel import (
     format_error_cell_message,
     format_error_cell_warnings,
     is_transient_com_error,
+    tab_names,
 )
 from reportflow.worker.pdf import merge_pdfs
 from reportflow.worker.private_copy import PrivateCopyError, copy_for_run, remove_copy
@@ -243,11 +244,24 @@ def _build_workbook(
         excel_names = [s.name for s in task.sheets if s.excel]
         if excel_names:
             run.drop_unselected_sheets(book, excel_names, mode="remove")
-            actual = [sheet.name for sheet in book.sheets]
-            if set(actual) != set(excel_names):
+            actual = tab_names(book)
+            left = [name for name in actual if name not in excel_names]
+            worksheets = {sheet.name for sheet in book.sheets}
+            if not set(excel_names) <= set(actual) or worksheets & set(left):
                 raise ExcelJobError(
                     f"Excel attachment sheet selection failed: expected {excel_names}, got {actual}"
                 )
+            # A workbook with a protected structure keeps its chart tabs. Before 0.17.1 that
+            # went unnoticed and the report went out, so it still does — with a warning.
+            notes = [
+                f"tab {name!r} is not ticked but could not be removed from the emailed Excel "
+                "file (is the workbook's structure protected?)"
+                for name in left
+            ]
+            notes.extend(run.broken_chart_warnings(actual))
+            if notes:
+                run._warn("; ".join(notes))
+                warnings.extend(notes)
             run.collapse_selection(book, [s.name for s in task.sheets if s.excel and not s.hidden])
             attachments.append(run.save_output(book, _email_xlsx_path(task)))
         attachments.extend(pdf_paths)

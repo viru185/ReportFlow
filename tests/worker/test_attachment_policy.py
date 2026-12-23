@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from reportflow.core import explain
 from reportflow.core.ipc import SheetTask, WorkbookTask, WorkerRequest
 from reportflow.worker.excel import ExcelJobError, ExcelRun
 from reportflow.worker.runner import _build_workbook, _validate_output_paths
@@ -31,6 +32,15 @@ def _request(tmp_path, **over):
     return WorkerRequest(**values)
 
 
+def _book(*worksheets, chart_tabs=()):
+    """A fake book: xlwings' ``sheets`` has the worksheets, Excel's ``Sheets`` every tab."""
+    tabs = [SimpleNamespace(Name=name) for name in (*worksheets, *chart_tabs)]
+    return SimpleNamespace(
+        sheets=[SimpleNamespace(name=name) for name in worksheets],
+        api=SimpleNamespace(Sheets=tabs),
+    )
+
+
 def test_required_pi_fails_before_using_pasted_or_cached_workbook(tmp_path):
     request = _request(tmp_path, require_pi_datalink=True, fail_if_sheet_has_errors=False)
     run = Mock(spec=ExcelRun)
@@ -44,9 +54,7 @@ def test_failed_sheet_removal_cannot_produce_an_excel_email_attachment(tmp_path)
     request = _request(tmp_path)
     task = request.workbooks[0]
     run = Mock(spec=ExcelRun)
-    run.open_workbook.return_value = SimpleNamespace(
-        sheets=[SimpleNamespace(name="Report"), SimpleNamespace(name="Private data")]
-    )
+    run.open_workbook.return_value = _book("Report", "Private data")
     run.scan_error_cells.return_value = {}
     run.settle_warnings = []
     run.freeze_sheets.return_value = []  # 0.16: the freeze reports its warnings
@@ -56,6 +64,26 @@ def test_failed_sheet_removal_cannot_produce_an_excel_email_attachment(tmp_path)
     # Only the local report was saved; failure prevents returning a delivery manifest.
     assert run.save_output.call_count == 1
     run.close_book.assert_called_once()
+
+
+def test_a_chart_tab_excel_will_not_remove_is_a_warning_not_a_failure(tmp_path):
+    """A workbook with a protected structure keeps its tabs. Such a job worked before 0.17.1
+    (the chart tab went out unnoticed), so it goes on working and says so."""
+    request = _request(tmp_path)
+    task = request.workbooks[0]
+    run = Mock(spec=ExcelRun)
+    run.open_workbook.return_value = _book("Report", chart_tabs=["Trend"])
+    run.scan_error_cells.return_value = {}
+    run.settle_warnings = []
+    run.freeze_sheets.return_value = []
+    run.broken_chart_warnings.return_value = []
+    run.opened_read_only = False
+    run.save_output.return_value = task.output_xlsx_path
+    _, _, _, warnings = _build_workbook(run, request, task)
+    assert len(warnings) == 1
+    said = explain.warning(warnings[0])
+    assert said is not None
+    assert said.headline.startswith("“Trend” isn't ticked")
 
 
 def test_output_cannot_overwrite_another_input(tmp_path):

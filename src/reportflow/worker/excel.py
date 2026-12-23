@@ -7,8 +7,8 @@ Reliability is the whole point of this module:
 * Teardown runs in ``__exit__`` for every exit path: close books -> ``app.quit()`` -> end the
   recorded PID if it is still there. Each step is isolated so one failing step cannot skip
   the others. This is what prevents ghost ``EXCEL.EXE``.
-* The workbook template owns all print layout — we never touch PageSetup; PDF export goes
-  through ``sheet.to_pdf`` which honors the sheet's stored print settings.
+* The workbook template owns all print layout — we never touch PageSetup; each sheet is
+  exported by Excel itself, which honors the sheet's stored print settings.
 * Only the Excel this run started is ever closed (see ``_leave_other_excels_alone``).
 """
 
@@ -21,7 +21,7 @@ import stat
 import threading
 import time
 import traceback
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
@@ -71,6 +71,8 @@ _ERROR_SAMPLE_LIMIT = 200  # cap cells scanned when collecting distinct error te
 
 _XL_SHEET_HIDDEN = 0  # xlSheetHidden — recipients can unhide it
 _XL_SHEET_VERY_HIDDEN = 2  # xlSheetVeryHidden — only VBA can unhide it
+_XL_TYPE_PDF = 0  # xlTypePDF
+_XL_QUALITY_STANDARD = 0  # xlQualityStandard
 
 # Adaptive settle: keep recalculating until every selected sheet's populated-cell count is
 # unchanged AND at least back to its opening baseline (the template's cached values). PI
@@ -237,6 +239,61 @@ def _count_values(values: object) -> int:
     return 1  # numbers, datetimes, bools — real data
 
 
+# Excel's tabs: ``book.sheets`` (xlwings) knows the worksheets only. A chart on its own tab (a
+# chart sheet) and the old macro/dialog sheets are in ``Workbook.Sheets`` as well.
+
+
+def tab_names(book: xw.Book) -> list[str]:
+    """Every tab of the workbook, in order: worksheets, chart tabs and the rest."""
+    return [str(tab.Name) for tab in book.api.Sheets]
+
+
+def _tab(book: xw.Book, name: str) -> Any:
+    """A tab of any kind, by name (the COM object)."""
+    return book.api.Sheets.Item(name)
+
+
+def _sheets_in_formula(formula: str, sheet_names: Iterable[str]) -> list[str]:
+    """Which sheets a chart series reads from: ``=SERIES(,'My data'!$A$1:$A$9,…)``."""
+    found = []
+    for name in sheet_names:
+        quoted = "'" + name.replace("'", "''") + "'"
+        if re.search(rf"[(,](?:{re.escape(name)}|{re.escape(quoted)})!", formula):
+            found.append(name)
+    return found
+
+
+def _chart_sources(chart: Any, sheet_names: list[str]) -> list[str]:
+    """The worksheets a chart tab draws from (best effort: some chart types don't say)."""
+    found: dict[str, None] = {}
+    try:
+        for series in chart.SeriesCollection():
+            try:
+                formula = str(series.Formula)
+            except Exception:  # noqa: BLE001
+                continue
+            found.update(dict.fromkeys(_sheets_in_formula(formula, sheet_names)))
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Could not read what a chart tab draws from: {}", e)
+    return list(found)
+
+
+def _ungroup_tabs(book: xw.Book) -> None:
+    """Leave one tab selected. A workbook saved with several tabs selected together prints all
+    of them for each one, so a PDF would show sheets nobody ticked."""
+    for window in book.api.Windows:
+        if int(window.SelectedSheets.Count) < 2:
+            continue
+        hidden = not window.Visible
+        if hidden:  # selecting in a hidden window fails, and can crash Excel
+            window.Visible = True
+        window.Activate()
+        window.SelectedSheets.Item(1).Select(True)
+        if hidden:
+            window.Visible = False
+        logger.info("Ungrouped the selected tabs before the PDF export")
+
+
 def _count_values_by_sheet(book: xw.Book, sheet_names: list[str]) -> dict[str, int]:
     """Populated cells per selected sheet (best-effort; a COM read error counts 0).
 
@@ -364,6 +421,10 @@ class ExcelRun:
         # Per-sheet populated counts captured at open (the template's cached values) —
         # the settle loop's "expected shape" for each selected sheet of the OPEN workbook.
         self.baseline_counts: dict[str, int] = {}
+        # Of the open workbook: tabs without cells (chart tabs), and which worksheets each
+        # included chart tab draws from.
+        self._tabs_without_cells: set[str] = set()
+        self._chart_tab_sources: dict[str, list[str]] = {}
         # Deliver-anyway notes when settling gave up (sheets still lagging/changing) for the
         # open workbook; the runner merges these into the run's warnings.
         self.settle_warnings: list[str] = []
@@ -795,7 +856,8 @@ class ExcelRun:
         self._source_paths[id(book)] = tuple(
             {p.resolve() for p in (template_path, source or template_path)}
         )
-        existing = [s.name for s in book.sheets]
+        existing = tab_names(book)
+        worksheets = [s.name for s in book.sheets]
         missing = [n for n in sheet_names if n not in existing]
         if missing:
             self.close_book(book)
@@ -808,13 +870,43 @@ class ExcelRun:
         # data (PI archive pulls) hasn't caught up yet — keep waiting, then warn.
         # Output visibility is configured later; PDF export needs these sheets visible now.
         for name in sheet_names:
-            book.sheets[name].api.Visible = -1
-        self.baseline_counts = _count_values_by_sheet(book, sheet_names)
+            _tab(book, name).Visible = -1
+        self._tabs_without_cells = set(existing) - set(worksheets)
+        self._chart_tab_sources = {
+            name: _chart_sources(_tab(book, name), worksheets)
+            for name in sheet_names
+            if name in self._tabs_without_cells
+        }
+        self.baseline_counts = _count_values_by_sheet(book, self._sheets_to_watch(sheet_names))
         self.settle_warnings = []  # per-workbook, like the baselines
         logger.info("Opening populated-cell baselines: {}", self.baseline_counts)
         # The fragile startup+open is done; let other worker processes start their Excel now.
         self._release_startup_lock()
         return book
+
+    def _with_cells(self, sheet_names: list[str]) -> list[str]:
+        """The worksheets among these tabs — a chart tab has no cells to read or freeze."""
+        return [n for n in sheet_names if n not in self._tabs_without_cells]
+
+    def _sheets_to_watch(self, sheet_names: list[str]) -> list[str]:
+        """The worksheets whose values tell whether the data has arrived. For a chart tab
+        these are the sheets it draws from, ticked or not: it has no values of its own."""
+        watched = dict.fromkeys(self._with_cells(sheet_names))
+        for name in sheet_names:
+            watched.update(dict.fromkeys(self._chart_tab_sources.get(name, ())))
+        return list(watched)
+
+    def broken_chart_warnings(self, kept: list[str]) -> list[str]:
+        """One warning per included chart tab whose data isn't in a file with only the ``kept``
+        tabs: Excel shows a wrong chart there (a single bar), not the last values."""
+        return [
+            f"chart tab {name!r} reads from sheet {source!r}, which is not in the emailed "
+            "Excel file — the chart is broken there; tick that sheet too, with Hide in Excel"
+            for name, sources in self._chart_tab_sources.items()
+            if name in kept
+            for source in sources
+            if source not in kept
+        ]
 
     def refresh_and_wait(
         self, book: xw.Book, sheet_names: list[str], post_refresh_wait_seconds: int = 0
@@ -855,7 +947,9 @@ class ExcelRun:
         self._wait_for_calc()
 
         if post_refresh_wait_seconds > 0:
-            self._adaptive_settle(book, sheet_names, post_refresh_wait_seconds)
+            self._adaptive_settle(
+                book, self._sheets_to_watch(sheet_names), post_refresh_wait_seconds
+            )
 
     def _adaptive_settle(self, book: xw.Book, sheet_names: list[str], budget_seconds: int) -> None:
         """Wait for asynchronous add-in data (PI DataLink & co.) to finish arriving.
@@ -974,7 +1068,7 @@ class ExcelRun:
             logger.debug("Could not switch calculation to manual: {}", e)
         warnings: list[str] = []
         try:
-            for name in sheet_names:
+            for name in self._with_cells(sheet_names):
                 self._check_deadline(f"freezing sheet {name}")
                 self._step(f"Freezing values on '{name}'")
                 sheet = book.sheets[name].api
@@ -1023,9 +1117,11 @@ class ExcelRun:
         """
         for name in reversed(sheet_names):
             try:
-                sheet = book.sheets[name]
-                sheet.api.Activate()
-                sheet.api.Range("A1").Select()
+                sheet = _tab(book, name)
+                sheet.Activate()
+                if name in self._tabs_without_cells:
+                    continue
+                sheet.Range("A1").Select()
                 window = book.app.api.ActiveWindow
                 window.ScrollRow = 1
                 window.ScrollColumn = 1
@@ -1039,7 +1135,7 @@ class ExcelRun:
         loaded, no data access for this account, …) — shipping a blank report as
         "success" is the one outcome the user must never see.
         """
-        for name in sheet_names:
+        for name in self._with_cells(sheet_names):
             self._check_deadline(f"validating sheet {name}")
             sheet = book.sheets[name]
             values = sheet.used_range.value
@@ -1073,7 +1169,7 @@ class ExcelRun:
         """
         self._step("Checking for error cells")
         findings: dict[str, tuple[int, list[str]]] = {}
-        for name in sheet_names:
+        for name in self._with_cells(sheet_names):
             self._check_deadline(f"scanning {name} for error cells")
             count, texts = self._sheet_error_cells(book.sheets[name].api)
             if count:
@@ -1133,23 +1229,28 @@ class ExcelRun:
         self._step("Removing the sheets not included")
         keep = set(sheet_names)
         # Capture names FIRST: the COM object is unusable after delete().
-        doomed = [s.name for s in book.sheets if s.name not in keep]
+        doomed = [name for name in tab_names(book) if name not in keep]
         if mode == "hide":
             for name in doomed:
                 try:
-                    book.sheets[name].api.Visible = _XL_SHEET_VERY_HIDDEN
+                    _tab(book, name).Visible = _XL_SHEET_VERY_HIDDEN
                     logger.info("Hid unselected sheet in output: {!r}", name)
                 except Exception as e:  # noqa: BLE001
                     logger.warning("Could not hide sheet {!r}: {}", name, e)
             return
 
         self._log_name_references(book, doomed)
+        try:
+            book.api.Application.DisplayAlerts = False  # Delete must never ask
+        except Exception as e:  # noqa: BLE001 — _harden has set it already
+            logger.debug("Could not set Application.DisplayAlerts: {}", e)
         for name in doomed:
             try:
                 # Excel can refuse Delete on very-hidden sheets. The local copy is
                 # already saved before pruning the email copy; expose only in memory.
-                book.sheets[name].api.Visible = -1
-                book.sheets[name].delete()
+                tab = _tab(book, name)
+                tab.Visible = -1
+                tab.Delete()
                 logger.info("Deleted unselected sheet from output: {!r}", name)
             except Exception as e:  # noqa: BLE001 — a stubborn sheet must not fail the run
                 logger.warning("Could not delete sheet {!r}: {}", name, e)
@@ -1195,15 +1296,28 @@ class ExcelRun:
     def export_pdfs(
         self, book: xw.Book, sheet_names: list[str], output_pdf_path: Path
     ) -> list[Path]:
-        """One PDF per selected sheet, honoring each sheet's own PageSetup."""
+        """One PDF per selected sheet, honoring each sheet's own PageSetup.
+
+        Each tab is exported by itself. xlwings' ``Sheet.to_pdf`` exports the whole workbook
+        with the other worksheets hidden, which put every chart tab into every PDF and failed
+        for a sheet whose name starts with ``#``.
+        """
         single = len(sheet_names) == 1
+        _ungroup_tabs(book)
         produced: list[Path] = []
         for name in sheet_names:
             self._check_deadline(f"exporting PDF for {name}")
             self._step(f"Exporting PDF of '{name}'")
             pdf_path = _pdf_path_for_sheet(output_pdf_path, name, single=single)
             pdf_path.parent.mkdir(parents=True, exist_ok=True)
-            book.sheets[name].to_pdf(str(pdf_path))
+            _tab(book, name).ExportAsFixedFormat(
+                Type=_XL_TYPE_PDF,
+                Filename=os.path.realpath(pdf_path),
+                Quality=_XL_QUALITY_STANDARD,
+                IncludeDocProperties=True,
+                IgnorePrintAreas=False,
+                OpenAfterPublish=False,
+            )
             logger.info("Exported PDF: {}", pdf_path)
             produced.append(pdf_path)
         return produced
@@ -1216,7 +1330,7 @@ class ExcelRun:
         """
         for name in sheet_names:
             try:
-                book.sheets[name].api.Visible = _XL_SHEET_HIDDEN
+                _tab(book, name).Visible = _XL_SHEET_HIDDEN
                 logger.info("Hid sheet in output: {!r}", name)
             except Exception as e:  # noqa: BLE001 — e.g. Excel refusing to hide the last sheet
                 logger.warning("Could not hide sheet {!r}: {}", name, e)

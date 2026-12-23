@@ -81,6 +81,11 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   recorded PIDs, and after a FAILED start those that are surely ours (`_own_new_excels`: new,
   started by COM, our logon, startup mutex held). An Excel whose client dies while it starts stays
   (still there 18 minutes later), so it is in `progress.json` before the run has a handle to it.
+- **`book.sheets` is worksheets only (0.17.1).** A chart on its own tab was never removed, hidden
+  or found. Use `tab_names()` / `_tab()` (`Workbook.Sheets`) for whatever is about tabs, and
+  `_with_cells()` for whatever reads cells. PDFs: export the tab itself, never `Sheet.to_pdf` (it
+  prints the whole workbook with the other worksheets hidden), and ungroup first — Excel prints all
+  tabs that are selected together. Never `Select` in a hidden workbook window: Excel can crash.
 
 - **PI DataLink returns `#NAME?` under LocalSystem.** It's a *VSTO* add-in using
   Windows-integrated security: it cannot load with no user profile (the account shows as

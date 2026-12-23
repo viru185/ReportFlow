@@ -8,9 +8,36 @@ Operates only on the saved output file, never the source.
 from __future__ import annotations
 
 from pathlib import Path
+from zipfile import ZipFile
 
 from loguru import logger
-from openpyxl import load_workbook
+from openpyxl import Workbook
+from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
+from openpyxl.packaging.relationship import get_dependents, get_rels_path
+from openpyxl.reader.drawings import find_images
+from openpyxl.reader.excel import ExcelReader
+
+
+def _load(path: Path) -> Workbook:
+    """``load_workbook``, plus what it forgets about a chart tab (a chart on its own sheet):
+    that it is hidden, and its size — saved again without one, the chart is a blank page."""
+    reader = ExcelReader(path)
+    reader.read()
+    workbook = reader.wb
+    if not workbook.chartsheets:
+        return workbook
+    with ZipFile(path) as archive:
+        for sheet, rel in reader.parser.find_sheets():
+            tab = workbook[sheet.name]
+            if tab not in workbook.chartsheets:
+                continue
+            tab.sheet_state = sheet.state
+            drawings = get_dependents(archive, get_rels_path(rel.target))
+            for drawing in drawings.find(SpreadsheetDrawing._rel_type):
+                charts, _images = find_images(archive, drawing.target)
+                for chart, original in zip(tab._charts, charts, strict=False):
+                    chart.anchor = original.anchor
+    return workbook
 
 
 def blank_out_values(output_xlsx: Path, values: list[str]) -> int:
@@ -23,7 +50,7 @@ def blank_out_values(output_xlsx: Path, values: list[str]) -> int:
     if not targets:
         return 0
 
-    workbook = load_workbook(output_xlsx)
+    workbook = _load(output_xlsx)
     blanked = 0
     try:
         for sheet in workbook.worksheets:

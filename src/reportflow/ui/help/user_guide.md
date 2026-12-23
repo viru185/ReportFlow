@@ -75,6 +75,8 @@ called *Include*, *Excel*, *PDF* and *Hidden*.)
 
 - Click a column title to tick or untick it for every sheet.
 - At least one included Excel sheet must stay visible.
+- A **chart on its own tab** is in the list too and works like a sheet. In the emailed Excel file it
+  still reads from its data sheet, so tick **Email as Excel** and **Hide in Excel** for that one.
 - Sheets are stored by *name*, so reordering sheets in the workbook is safe.
 
 > ⚠ **Note:** if a sheet the job uses is **no longer in the workbook** (it was renamed or
