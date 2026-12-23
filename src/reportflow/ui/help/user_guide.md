@@ -173,8 +173,10 @@ example *Daily at 06:00* plus *Weekly on Sunday at 10:00*. Each schedule is one 
 - **Weekly** — pick the days (Mon … Sun) and add times.
 - **Monthly** — type the days of the month (for example `1, 15`) and add times. Days a month
   doesn't have are skipped.
-- **Custom (cron)** — full cron control, one expression per line
-  (`minute hour day-of-month month day-of-week`).
+- **Custom (cron)** — full cron control, one rule per line
+  (`minute hour day-of-month month day-of-week`), for example `0 6 * * MON-FRI`. Weekdays can be
+  numbers too: 0 or 7 = Sunday, 1 = Monday. A day of the month *and* a weekday must both match:
+  `0 6 1-7 * MON` runs on the first Monday of the month. `0 6 last * *` runs on its last day.
 
 Schedules stay in the order you arrange them: drag a schedule's **⠿** grip (beside its kind), or
 press **Alt+↑** / **Alt+↓** while working in it.
@@ -189,6 +191,8 @@ remove that time, and **Remove** to delete a whole schedule.
 - Two schedules may not fire at the same moment (e.g. Daily 06:00 and Sunday 06:00, or the same
   schedule added twice) — that would run the job twice. The later one is outlined in red with the
   reason, the Schedule tab gets a red dot, and Save waits until you fix it.
+- A custom rule that can't run (hour 25, 31 February) is outlined in red the same way, with what
+  to write instead.
 
 ## Email: recipients and Testing → Production {#email}
 
@@ -332,7 +336,9 @@ While a run is in flight the card counts the elapsed time and shows **what it is
 and **Stop** takes the place of *Build only*. A run that hasn't started yet says what it is
 waiting for — "Waiting — same workbook as 'Daily sales' (Sales.xlsx)", "concurrency group 'pi'
 is used by 'Daily sales'" or "all 2 run slot(s) are busy".
-Scheduled cards also show the next run ("next: tomorrow 06:00").
+Scheduled cards also show the next run ("next: tomorrow 06:00"). An amber **Schedule problem**
+line means one of the job's custom schedule rules can't be used: the job never runs on that rule
+until you edit the job and fix it.
 
 The card's **coloured left edge** is the last run's outcome at a glance: green = success,
 red = failed (also timed out or interrupted), amber = running, grey = never ran or stopped. The

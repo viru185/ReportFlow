@@ -194,6 +194,14 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
 - **Overlapping schedule rules double-fire.** Each cron is its own APScheduler trigger, so
   "daily 06:00" + "Sunday 06:00" would start two runs (two emails). `ui/schedule_compile.py::
   compile_rules` refuses that; keep the check when touching schedules.
+- **Never build a job's trigger with `CronTrigger.from_crontab`.** APScheduler counts weekdays from
+  0 = Monday and ignores what it can't read after a name, so "1-5" ran Tue–Sat and "MON#1" every
+  Monday (0.17.0). `core/cron.py::parse` is the one reading of a rule (standard cron, except that
+  day and weekday must both match; errors in plain words), `service/scheduler.py::trigger_for`
+  the one way to a trigger. Rules are checked where they are written — the editor and the
+  create/update calls, only rules new to the job — never in `JobConfig`: it also validates the
+  file at start-up, where one bad rule would drop every job. A saved bad rule is skipped and shown
+  on the job's card (`schedule_problems`).
 - **Duplicate / editor round-trip guard.** `tests/ui/test_ui.py::_every_field_job` sets every
   `JobConfig` field and asserts Duplicate and an open-and-save round trip lose nothing. A new
   JobConfig field must be added there (the test fails until it is) — that's the point.
@@ -358,8 +366,9 @@ Repo: `github.com/viru185/ReportFlow` · Inno AppId `{7F3C6A20-9B4E-4E2A-9C1D-RE
   is saved by `POST /jobs/reorder` (all names once, else 409 → reload).
 - **Schedules:** `schedule_compile.find_conflicts()` is the one clash rule (same rule twice,
   daily vs any dated rule at that time, same weekday/day-of-month, identical crons); the card
-  shows it and Save refuses. Weekly-vs-monthly dates that only sometimes meet are allowed — the
-  service's `SchedulerService._fire` starts a job at most once per minute.
+  shows it (or what is wrong with a custom rule) and Save refuses. Weekly-vs-monthly dates that
+  only sometimes meet are allowed — the service's `SchedulerService._fire` starts a job at most
+  once per minute.
 - **Send test email:** `POST /email/send-test` → `core.email.sender.send_template_test` (sample
   context like the preview, `[TEST]` subject, no attachments). The UI sends on a
   parentless QThread started with `ui/threads.py::start` (as every QThread must be: destroying a
