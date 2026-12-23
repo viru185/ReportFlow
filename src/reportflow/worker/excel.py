@@ -1211,6 +1211,23 @@ class ExcelRun:
                 "add-in list and whether the service account has access to the data source "
                 "(e.g. PI)."
             )
+        for name in sheet_names:  # a chart tab has no cells: the sheets it reads from count
+            sources = self._chart_tab_sources.get(name, [])
+            self._check_deadline(f"validating chart tab {name}")
+            if not sources or any(_has_any_value(book.sheets[s].used_range.value) for s in sources):
+                continue
+            lost = next((s for s in sources if self.baseline_counts.get(s)), None)
+            if lost is not None:
+                raise ExcelJobError(
+                    f"sheet {lost!r} came out EMPTY after refresh (no cell values), so chart tab "
+                    f"{name!r}, which reads from it, is empty — the data source produced nothing. "
+                    "Check the worker log's COM add-in list and whether the service account has "
+                    "access to the data source (e.g. PI)."
+                )
+            warnings.append(
+                f"chart tab {name!r} has no data: {', '.join(map(repr, sources))} had no values, "
+                "when the workbook was opened either — sent anyway"
+            )
         return warnings
 
     def scan_error_cells(
@@ -1222,12 +1239,17 @@ class ExcelRun:
         ``#NAME?`` is the decisive signal that an add-in (e.g. PI DataLink) did not load:
         its worksheet functions are unregistered, so every formula that calls them errors.
         Run this while the formulas are still present (before freeze).
+
+        The sheets a chart tab reads from are scanned too, ticked or not. ``#N/A`` alone is no
+        finding there: charts use it on purpose, for a gap in a line.
         """
         self._step("Checking for error cells")
         findings: dict[str, tuple[int, list[str]]] = {}
-        for name in self._with_cells(sheet_names):
+        for name in self._sheets_to_watch(sheet_names):
             self._check_deadline(f"scanning {name} for error cells")
             count, texts = self._sheet_error_cells(book.sheets[name].api)
+            if name not in sheet_names and set(texts) <= {"#N/A"}:
+                continue
             if count:
                 findings[name] = (count, texts)
                 logger.warning("Sheet {!r} has {} error cell(s): {}", name, count, ", ".join(texts))

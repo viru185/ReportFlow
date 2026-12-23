@@ -20,6 +20,7 @@ from reportflow.core import explain
 from reportflow.core.ipc import RunStatus, SheetTask
 from reportflow.worker.cleanup import blank_out_values
 from reportflow.worker.excel import (
+    ExcelJobError,
     ExcelRun,
     _chart_sources,
     _is_pivot_chart,
@@ -115,9 +116,49 @@ def test_a_pivot_chart_is_right_without_its_data():
 
 def test_a_chart_tab_has_no_cells_to_check_or_freeze():
     run = _run_with_trend()
+    run._chart_tab_sources = {}  # some chart types don't say what they read from
     book = SimpleNamespace(sheets={})  # touching a cell of "Trend" would raise KeyError
     run.validate_sheets_not_empty(book, ["Trend"])
     assert run.scan_error_cells(book, ["Trend"]) == {}
+
+
+def _book(**values):
+    """A fake book of worksheets, given their cells ("Trend" itself has none)."""
+    return SimpleNamespace(
+        sheets={
+            name: SimpleNamespace(used_range=SimpleNamespace(value=cells), api=name)
+            for name, cells in values.items()
+        }
+    )
+
+
+def test_a_chart_tab_whose_data_went_missing_fails_like_a_sheet():
+    """Only the chart is ticked, and its data comes back empty: it went out as a success."""
+    run = _run_with_trend()
+    run.baseline_counts = {"Data": 12, "Raw": 0}
+    with pytest.raises(ExcelJobError, match="came out EMPTY") as failed:
+        run.validate_sheets_not_empty(_book(Data=None, Raw=[[None, ""]]), ["Trend"])
+    assert "“Data” came out empty" in explain.failure(str(failed.value)).headline
+    assert run.validate_sheets_not_empty(_book(Data=None, Raw=[[1]]), ["Trend"]) == []
+
+
+def test_a_chart_tab_without_data_from_the_start_is_a_warning():
+    run = _run_with_trend()
+    run.baseline_counts = {"Data": 0, "Raw": 0}
+    (text,) = run.validate_sheets_not_empty(_book(Data=None, Raw=None), ["Trend"])
+    said = explain.warning(text)
+    assert said is not None and said.headline.startswith("The chart “Trend” is empty")
+    assert run.validate_sheets_not_empty(_book(Data=None, Raw=None), []) == []
+
+
+def test_error_cells_behind_a_chart_tab_are_found(monkeypatch):
+    run = _run_with_trend()
+    errors = {"Data": (4, ["#NAME?", "#N/A"]), "Raw": (9, ["#N/A"])}
+    monkeypatch.setattr(run, "_sheet_error_cells", lambda api: errors[api])
+    book = _book(Data=None, Raw=None)
+    # #N/A alone is how a chart is told to leave a gap; on a ticked sheet it still counts.
+    assert run.scan_error_cells(book, ["Trend"]) == {"Data": errors["Data"]}
+    assert run.scan_error_cells(book, ["Trend", "Raw"]) == errors
 
 
 # -- tabs selected together ---------------------------------------------------------------

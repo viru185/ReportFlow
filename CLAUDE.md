@@ -91,6 +91,8 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   tabs that are selected together. Never `Select` a hidden tab (it fails, and `SelectedSheets` can
   list some) or in a hidden workbook window (Excel can crash). A chart loses its data with its
   sheet, except a pivot chart: don't warn there, its pivot sheet would email all the raw data.
+  The sheets a ticked chart reads from stand in for it in the wait, empty and error-cell checks
+  (`_sheets_to_watch()`), ticked or not; `#N/A` alone is no error there (a gap in the line).
 
 - **PI DataLink returns `#NAME?` under LocalSystem.** It's a *VSTO* add-in using
   Windows-integrated security: it cannot load with no user profile (the account shows as
