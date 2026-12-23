@@ -240,6 +240,33 @@ def test_the_support_bundle_reports_only_the_people_who_got_it(picky_server, tmp
     assert send_dev_log_bundle(cfg, bundle, {"hostname": "SERVER1"}) == ["dev@corp.example.com"]
 
 
+def test_what_is_worth_another_try():
+    """A failure alert that couldn't go out is tried again only when the mail server was away."""
+    import smtplib
+
+    from reportflow.core.email.sender import worth_another_try
+
+    away = [
+        ConnectionRefusedError("nobody listening"),
+        socket.gaierror(11001, "getaddrinfo failed"),
+        TimeoutError("timed out"),
+        smtplib.SMTPServerDisconnected("Connection unexpectedly closed"),
+        smtplib.SMTPConnectError(421, b"too busy"),
+        smtplib.SMTPRecipientsRefused({"a@corp.example.com": (450, b"try again later")}),
+    ]
+    no = [
+        smtplib.SMTPAuthenticationError(535, b"5.7.3 Authentication unsuccessful"),
+        smtplib.SMTPSenderRefused(550, b"not allowed", "reportflow@corp.example.com"),
+        smtplib.SMTPRecipientsRefused(
+            {"a@corp.example.com": (450, b"later"), "b@corp.example.com": (550, b"unknown")}
+        ),
+        smtplib.SMTPNotSupportedError("STARTTLS extension not supported by server."),
+        ValueError("a broken group"),
+    ]
+    assert [worth_another_try(e) for e in away] == [True] * len(away)
+    assert [worth_another_try(e) for e in no] == [False] * len(no)
+
+
 def test_dev_log_bundle_includes_operator_note(smtp_server, tmp_path):
     from reportflow.core.config.models import TestSettings
     from reportflow.core.email import send_dev_log_bundle

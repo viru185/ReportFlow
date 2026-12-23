@@ -21,6 +21,7 @@ Responsibilities:
 from __future__ import annotations
 
 import os
+import smtplib
 import subprocess
 import sys
 import threading
@@ -29,6 +30,8 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from email.message import EmailMessage
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +41,7 @@ from reportflow.core import explain, paths
 from reportflow.core.config.models import AppConfig, JobConfig, WorkbookConfig, stage_label
 from reportflow.core.email import alerts, refused_text, refused_warning, send_report
 from reportflow.core.email.render import date_context, render_subject
+from reportflow.core.email.sender import worth_another_try
 from reportflow.core.ipc import (
     RunStatus,
     RunStep,
@@ -51,7 +55,7 @@ from reportflow.core.ipc import (
     read_result,
     write_request,
 )
-from reportflow.core.ipc.contract import StepState
+from reportflow.core.ipc.contract import FAILURE_STATUSES, StepState
 from reportflow.core.output_names import (
     DEFAULT_OUTPUT_STEM,
     expand_output_name,
@@ -292,6 +296,9 @@ class ServiceClosingError(RuntimeError):
 
 _POLL_SECONDS = 0.5
 _WAIT_SECONDS = 5.0  # a waiting run re-checks the queue at least this often
+# Seconds between two tries to send an alert while the mail server can't be reached; the last
+# one repeats.
+_ALERT_WAITS = (10.0, 30.0, 60.0, 120.0, 300.0, 600.0)
 
 
 def _file_key(path: str | Path) -> str:
@@ -344,9 +351,11 @@ class Launcher:
     ) -> None:
         self.run_store = run_store
         self.get_config = get_config
-        # Failure alerts for runs found interrupted at start-up go out on this thread, so a
-        # slow mail server never holds up the service starting (tests join it).
+        # Failure alerts that had to wait (see ``_owe_alert``) go out on this thread, so a slow
+        # mail server never holds up the service starting (tests join it).
         self.recovery_alerts: threading.Thread | None = None
+        self._alerts_due = False  # there may be more of them: look (again)
+        self._alerting = False  # that thread is at work
         self._worker_command = worker_command
         self._cv = threading.Condition()
         self._slots: dict[str, _Slot] = {}
@@ -448,16 +457,20 @@ class Launcher:
         deadline = time.monotonic() + grace
         for thread in threads:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        if self.recovery_alerts is not None:
+            # An alert just being sent gets a moment to arrive, so it isn't sent again later.
+            self.recovery_alerts.join(timeout=min(2.0, max(0.0, deadline - time.monotonic())))
 
     def recover_interrupted(self) -> int:
         """At start-up: a "running" row that no run of this service owns was cut off by a
         stop, a restart or a crash. Close what it left behind (its worker, its Excel —
         verified, see ``core/procs.py``) and record it as interrupted, with its last step.
-        Returns how many runs were recovered."""
+        Then sends the failure alerts still owed: theirs, and those of runs that the last
+        service ended itself while it stopped. Returns how many runs were recovered."""
         with self._cv:
             owned = set(self._slots)
         recovered = 0
-        interrupted: list[RunRecord] = []
+        config = self.get_config()
         for record in self.run_store.list_by_status(RunStatus.RUNNING):
             if record.run_id in owned:
                 continue
@@ -507,37 +520,18 @@ class Launcher:
                     f"Interrupted — the ReportFlow service stopped or restarted{at}. Nothing "
                     "was emailed; run it again."
                 )
+            job = config.job(record.job_name)
+            if job is not None and not alerts.too_late(record.started_at):
+                self._owe_alert(config, job, record)
             self.run_store.upsert(record)
             recovered += 1
-            interrupted.append(record)
             logger.warning(
                 "Run {} ({!r}) was cut off by a service stop/restart — recorded as interrupted",
                 record.run_id,
                 record.job_name,
             )
-        if any(r.trigger is RunTrigger.SCHEDULED for r in interrupted):
-            self.recovery_alerts = threading.Thread(
-                target=self._alert_interrupted,
-                args=(interrupted,),
-                name="reportflow-recovery-alerts",
-                daemon=True,
-            )
-            self.recovery_alerts.start()
+        self._send_owed_alerts_soon()
         return recovered
-
-    def _alert_interrupted(self, records: list[RunRecord]) -> None:
-        try:
-            config = self.get_config()
-        except Exception as e:  # noqa: BLE001
-            logger.error("No failure alerts for interrupted runs — config unreadable: {}", e)
-            return
-        for record in records:
-            job = next(
-                (j for j in config.jobs if j.name.casefold() == record.job_name.casefold()),
-                None,
-            )
-            if job is not None:
-                self._maybe_alert(config, job, record)
 
     # -- the queue ------------------------------------------------------------------
     @staticmethod
@@ -729,7 +723,7 @@ class Launcher:
                 slot.file_names = names
                 slot.group = (job.concurrency_group or "").strip().casefold() or None
             if not self._wait_admitted(slot):
-                self._record_not_started(slot, record)
+                self._record_not_started(config, job, record, slot)
                 return
             self._execute(config, job, request, record, slot)
         except Exception as e:  # noqa: BLE001 — background thread must not die silently
@@ -741,7 +735,9 @@ class Launcher:
         finally:
             self._forget(slot)
 
-    def _record_not_started(self, slot: _Slot, record: RunRecord) -> None:
+    def _record_not_started(
+        self, config: AppConfig, job: JobConfig, record: RunRecord, slot: _Slot
+    ) -> None:
         """A run stopped (or interrupted by a shutdown) while it was still waiting."""
         record.finished_at = datetime.now().isoformat(timespec="seconds")
         record.duration_seconds = _elapsed_seconds(record.started_at, record.finished_at)
@@ -763,6 +759,7 @@ class Launcher:
                 "Nothing was emailed; run it again."
             )
             record.email_note = "not sent — interrupted"
+        self._owe_alert(config, job, record)
         self.run_store.upsert(record)
         logger.info("Run {} {} before it started", record.run_id, record.status)
 
@@ -982,11 +979,13 @@ class Launcher:
                 record.duration_seconds = result.duration_seconds
             if not result.ok:
                 record.error_summary = (result.message or "run failed").strip()[:500]
+        self._owe_alert(config, job, record)
         self.run_store.upsert(record)
         logger.info("Run {} finished: status={} exit={}", request.run_id, record.status, exit_code)
         if result is not None:
             self._remember_reports(record, result)
         if record.status in (RunStatus.STOPPED, RunStatus.INTERRUPTED):
+            # (An interrupted run's alert waits for the next start: this service is stopping.)
             logger.info("Run {} email: {}", record.run_id, record.email_note)
         else:
             self._maybe_email(config, job, record, request)
@@ -1077,33 +1076,69 @@ class Launcher:
         logger.info("Run {} email: {}", record.run_id, record.email_note)
         self.run_store.upsert(record)
 
-    def _maybe_alert(self, config: AppConfig, job: JobConfig, record: RunRecord) -> None:
-        """0.17: email the job's TEST recipients when a scheduled run fails, and again when
-        one works after that (rules: ``core/email/alerts.py``). Never fails the run; what
-        was sent becomes a step of the run, so its history shows it."""
-        if not config.app.failure_alerts or record.trigger is not RunTrigger.SCHEDULED:
-            return
-        if not config.smtp.host:
+    @staticmethod
+    def _alerts_on(config: AppConfig, record: RunRecord) -> bool:
+        return (
+            config.app.failure_alerts
+            and record.trigger is RunTrigger.SCHEDULED
+            and bool(config.smtp.host)
+        )
+
+    def _owe_alert(self, config: AppConfig, job: JobConfig, record: RunRecord) -> None:
+        """Add the open step of a failure alert to a run that needs one, for the caller to save
+        with the run: whatever happens to this service next, the alert is not forgotten."""
+        if not self._alerts_on(config, record) or record.status not in FAILURE_STATUSES:
             return
         try:
             streak = alerts.failures_before(self.run_store.list(job.name, limit=200), record)
             if alerts.should_alert(record, streak):
-                message, envelope = alerts.build_failure_alert(config, job, record)
-                what = alerts.ALERT_STEP
-            elif alerts.should_say_working_again(record, streak):
-                message, envelope = alerts.build_working_again(config, job, record, streak)
-                what = alerts.RECOVERY_STEP
-            else:
-                return
+                record.steps = [*record.steps, alerts.owed_step(config, job)]
         except Exception as e:  # noqa: BLE001 — an alert must never fail the run
             logger.error("Could not prepare the alert for run {}: {}", record.run_id, e)
-            return
-        n = len(envelope)
-        step = RunStep(
-            text=f"{what} to {n} test {'person' if n == 1 else 'people'}",
-            started=datetime.now().isoformat(timespec="seconds"),
-        )
+
+    def _maybe_alert(self, config: AppConfig, job: JobConfig, record: RunRecord) -> None:
+        """0.17: email the job's TEST recipients when a scheduled run fails, and again when
+        one works after that (rules: ``core/email/alerts.py``). Never fails the run; what
+        was sent becomes a step of the run, so its history shows it."""
+        owed = alerts.owed(record)
+        if owed is not None:
+            if self._closing:
+                return  # it has to stop fast: the next start sends it
+            build = partial(alerts.build_failure_alert, config, job, record)
+            step, error = self._send_alert(config, record, alerts.ALERT_STEP, build)
+        else:
+            if not self._alerts_on(config, record):
+                return
+            try:
+                streak = alerts.failures_before(self.run_store.list(job.name, limit=200), record)
+                if not alerts.should_say_working_again(record, streak):
+                    return
+            except Exception as e:  # noqa: BLE001 — an alert must never fail the run
+                logger.error("Could not prepare the alert for run {}: {}", record.run_id, e)
+                return
+            build = partial(alerts.build_working_again, config, job, record, streak)
+            step, error = self._send_alert(config, record, alerts.RECOVERY_STEP, build)
+        if error is not None:
+            logger.error("Run {}: {} failed: {}", record.run_id, step.text, error)
+            if owed is not None and self._closing and worth_another_try(error):
+                return  # cut off by the service (or Windows) stopping: the next start sends it
+        record.steps = [*(s for s in record.steps if s is not owed), step]
+        self.run_store.upsert(record)
+
+    @staticmethod
+    def _send_alert(
+        config: AppConfig,
+        record: RunRecord,
+        what: str,
+        build: Callable[[], tuple[EmailMessage, list[str]]],
+    ) -> tuple[RunStep, Exception | None]:
+        """Send one alert email: the step that says how it went, and why it failed (if so)."""
+        step = RunStep(text=what, started=datetime.now().isoformat(timespec="seconds"))
+        error: Exception | None = None
         try:
+            message, envelope = build()
+            n = len(envelope)
+            step.text = f"{what} to {n} test {'person' if n == 1 else 'people'}"
             refused = alerts.send(config, message, envelope)
             step.state = "ok"
             if refused:
@@ -1111,13 +1146,101 @@ class Launcher:
                 step.state, step.note = "warning", refused_warning(refused, n)
             reached = [address for address in envelope if address not in refused]
             logger.info("Run {}: {} sent to {}", record.run_id, what, ", ".join(reached))
-        except Exception as e:  # noqa: BLE001
-            step.state = "failed"
-            step.note = str(e)
-            logger.error("Run {}: {} failed: {}", record.run_id, what, e)
+        except Exception as e:  # noqa: BLE001 — an alert must never fail the run
+            step.state, step.note, error = "failed", str(e), e
         step.ended = datetime.now().isoformat(timespec="seconds")
-        record.steps = [*record.steps, step]
-        self.run_store.upsert(record)
+        return step, error
+
+    # -- alerts that had to wait -------------------------------------------------------
+    def _send_owed_alerts_soon(self) -> None:
+        """Send every alert still owed (``_owe_alert``), on a thread of its own."""
+        with self._cv:
+            self._alerts_due = True
+            self._cv.notify_all()
+            if self._closing or self._alerting:
+                return
+            self._alerting = True
+            self.recovery_alerts = threading.Thread(
+                target=self._send_owed_alerts, name="reportflow-owed-alerts", daemon=True
+            )
+            self.recovery_alerts.start()
+
+    def _send_owed_alerts(self) -> None:
+        """Until none is left. While the mail server can't be reached it keeps trying — an alert
+        gives up by itself when it is old news — and it ends at once with the service: what is
+        still open then goes out after the next start."""
+        tries = 0
+        while True:
+            with self._cv:
+                if self._closing or not self._alerts_due:
+                    self._alerting = False
+                    return
+                self._alerts_due = False
+            again = False
+            try:
+                again = self._send_owed_once(first=tries == 0)
+            except Exception as e:  # noqa: BLE001 — the next start tries again
+                logger.error("Could not send the failure alerts that are waiting: {}", e)
+            if again:
+                wait = _ALERT_WAITS[min(tries, len(_ALERT_WAITS) - 1)]
+                tries += 1
+                with self._cv:
+                    self._cv.wait_for(lambda: self._closing or self._alerts_due, timeout=wait)
+                    self._alerts_due = True
+
+    def _send_owed_once(self, *, first: bool) -> bool:
+        """Try each alert once. True: the mail server was away for some, so try again later."""
+        again = False
+        for run_id in [r.run_id for r in self.run_store.list_with_open_step(alerts.ALERT_STEP)]:
+            with self._cv:
+                if self._closing:
+                    return False
+                if run_id in self._slots:
+                    continue  # just finishing: its own thread sends it
+            record, config = self.run_store.get(run_id), self.get_config()
+            owed = alerts.owed(record) if record is not None else None
+            if record is None or owed is None or not config.jobs:
+                continue  # (no jobs at all: the config couldn't be read — keep it for later)
+            step, error = self._send_owed_alert(config, record, owed)
+            if error is not None and worth_another_try(error):
+                again = True
+                log = logger.warning if first else logger.debug
+                log("Run {}: its failure alert has to wait — {}", run_id, error)
+                if isinstance(error, smtplib.SMTPException):
+                    continue
+                break  # no connection at all: the others can't get through either
+            if error is not None:
+                logger.error("Run {}: {} failed: {}", run_id, step.text, error)
+            record = self.run_store.get(run_id)
+            if record is not None:  # (the history may have been cleaned up meanwhile)
+                record.steps = [step if s == owed else s for s in record.steps]
+                self.run_store.upsert(record)
+        return again
+
+    def _send_owed_alert(
+        self, config: AppConfig, record: RunRecord, owed: RunStep
+    ) -> tuple[RunStep, Exception | None]:
+        """Send it, or say why it is not needed any more."""
+        job = config.job(record.job_name)
+        if job is None:
+            why = "the job was deleted"
+        elif not config.app.failure_alerts:
+            why = "failure alerts are switched off"
+        elif not config.smtp.host:
+            why = "no mail server is set up"
+        else:
+            why = alerts.not_needed(record, self.run_store.list(job.name, limit=200))
+            if not why:
+                build = partial(alerts.build_failure_alert, config, job, record)
+                return self._send_alert(config, record, alerts.ALERT_STEP, build)
+        logger.info("Run {}: its failure alert is not sent — {}", record.run_id, why)
+        now = datetime.now().isoformat(timespec="seconds")
+        return (
+            RunStep(
+                text=owed.text, started=now, ended=now, state="stopped", note=f"not sent — {why}"
+            ),
+            None,
+        )
 
     @staticmethod
     def _email_context(job: JobConfig, record: RunRecord) -> dict:

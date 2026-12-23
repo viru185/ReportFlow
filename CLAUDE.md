@@ -423,8 +423,13 @@ Repo: `github.com/viru185/ReportFlow` · Inno AppId `{7F3C6A20-9B4E-4E2A-9C1D-RE
 - **Failure alerts (0.17):** `core/email/alerts.py` — scheduled runs only, FAILURE_STATUSES,
   the job's TEST recipients via `resolve_recipients(is_test=True)` (never production), same
   problem not repeated within 24 h, one "working again". State is only the run history: an
-  alert is a step on the failed run. Interrupted runs found at start-up alert on a thread
-  (`Launcher.recovery_alerts`). Switch: `[app] failure_alerts` (default on).
+  alert is a step on the failed run. Switch: `[app] failure_alerts` (default on).
+- **An alert that is due is saved before it is sent (0.17.1).** `Launcher._owe_alert` adds it to
+  the run as an OPEN step (state "running"). A stopping service must not send (it has seconds) and
+  leaves the step open — a run cut off by an update or a Windows restart used to alert nobody. The
+  next start sends every open one on a thread (`Launcher.recovery_alerts`), tries again while the
+  mail server can't be reached, and closes the ones with no point any more (`alerts.not_needed`).
+  A run without an open step is never alerted later: history from 0.17.0 must stay quiet.
 - **Tooltips:** a plain tooltip line over 90 characters is shown wrapped by the app filter in
   `ui/kit/chrome.py`; the widget's own text is untouched (tests compare it).
 - **Help** is `ui/help/user_guide.md` (bundled via `ui.spec` datas). Headings carry ids

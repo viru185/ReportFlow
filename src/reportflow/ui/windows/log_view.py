@@ -525,11 +525,13 @@ class RunHistoryDialog(QDialog):
 
     @staticmethod
     def _step_note(step: dict, state: str) -> str:
-        """A plain line under a ⚠ or ■ step (a ✗ step is the card's headline already)."""
+        """A plain line under a ⚠ or ■ step (a ✗ step is the card's headline already), or
+        under an alert that is still to be sent."""
         note = str(step.get("note") or "")
-        if not note or state not in ("warning", "stopped"):
+        waiting = state == "running" and str(step.get("text")).startswith(explain.ALERT_STEP)
+        if not note or not (waiting or state in ("warning", "stopped")):
             return ""
-        if state == "stopped":
+        if waiting or state == "stopped":
             return note[:1].upper() + note[1:] + "."
         plain = [explain.warning(part) for part in note.split("; ")]
         return " ".join(dict.fromkeys(p.headline for p in plain if p is not None))

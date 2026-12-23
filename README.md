@@ -337,7 +337,9 @@ Everything occasional lives behind the card's **⋯** menu (so daily actions sta
   times out, crashes or is cut off by a restart, the job's **Test** recipients get
   *[REPORT FAILED] job — date time* with what happened and what to do; the next scheduled run
   that works sends *[WORKING AGAIN]* once. Production recipients never get these; runs started
-  by hand send none; the same problem isn't repeated within a day (`core/email/alerts.py`).
+  by hand send none; the same problem isn't repeated within a day (`core/email/alerts.py`). An
+  alert that can't go out at once — ReportFlow or the server is stopping, or the mail server
+  can't be reached right after a restart — waits and goes out later, for up to two days.
 - **Logs → Send logs to support** / **Export logs to zip** — bundle the logs + sanitized
   settings (never passwords); you can type a short **problem description** that rides along in
   the bundle (and the email) so the developer knows what to look for.

@@ -164,6 +164,17 @@ def send_message(smtp: SmtpConfig, message: EmailMessage, envelope_to: list[str]
     return refused
 
 
+def worth_another_try(error: Exception) -> bool:
+    """Is the mail server (or the network) only away for now, rather than saying no?"""
+    if isinstance(error, smtplib.SMTPRecipientsRefused):
+        return all(400 <= code < 500 for code, _ in error.recipients.values())
+    if isinstance(error, smtplib.SMTPResponseException):
+        return 400 <= error.smtp_code < 500  # 4xx: "try again later"
+    if isinstance(error, smtplib.SMTPException):
+        return isinstance(error, smtplib.SMTPServerDisconnected)
+    return isinstance(error, OSError)  # no network yet, name not found, refused, timed out
+
+
 _REFUSED_SHOWN = 5  # addresses named in a run's history; the service log has every one
 
 

@@ -60,7 +60,7 @@ KEPT_FACTS = [
     "Two schedules may not fire at the same moment",
     "[TEST]",
     "Move to production",
-    "Failures never send email",
+    "A report that fails is not emailed",  # 0.17: a failure alert goes to the Test recipients
     "email:",
     "To comes first, then Cc, then Bcc",
     "A group a job still uses can't be deleted",

@@ -13,6 +13,12 @@ Rules (all decided from the run history — there is no other state):
 * The same problem again within a day is not repeated: a job that runs every 15 minutes
   sends one alert, not 96. A different problem, or a day later, alerts again.
 * "Working again" only after a failure that was actually alerted.
+* An alert that is due is first saved as an open step of its run (0.17.1). A service that is
+  stopping sends nothing — it has to stop fast — and one that is killed can't: the next start
+  finds the open step and sends it, trying again while the mail server can't be reached (right
+  after a boot the network is often not up yet). If the alert has no point any more by then
+  (:func:`not_needed`), the step is closed saying why. A run without one is never alerted later,
+  so history from before 0.17.1 stays quiet.
 
 The run itself records what was sent as a step ("Emailed a failure alert to 2 test people"),
 so the run history shows it and the next run can tell.
@@ -29,13 +35,15 @@ from html import escape
 from reportflow.core import explain
 from reportflow.core.config.models import AppConfig, JobConfig
 from reportflow.core.email.sender import resolve_recipients, send_message
-from reportflow.core.ipc.contract import FAILURE_STATUSES, RunStatus
+from reportflow.core.ipc.contract import FAILURE_STATUSES, RunStatus, RunStep
 from reportflow.core.state.models import RunRecord, RunTrigger
 
 ALERT_STEP = explain.ALERT_STEP
 RECOVERY_STEP = explain.RECOVERY_STEP
 # The same problem is not alerted twice within this long.
 REPEAT_AFTER = timedelta(hours=24)
+# An alert that couldn't be sent for this long is old news.
+TOO_LATE_AFTER = timedelta(hours=48)
 
 
 def _started(record: RunRecord) -> datetime | None:
@@ -53,6 +61,49 @@ def _when(record: RunRecord) -> str:
 def alerted(record: RunRecord) -> bool:
     """Did this run's failure alert go out? ("warning": it reached some of the people.)"""
     return any(s.text.startswith(ALERT_STEP) and s.state in ("ok", "warning") for s in record.steps)
+
+
+def owed_step(config: AppConfig, job: JobConfig) -> RunStep:
+    """The open step of an alert that is due and not sent yet."""
+    n = len(resolve_recipients(job, config, is_test=True).all_addresses())
+    return RunStep(
+        text=f"{ALERT_STEP} to {n} test {'person' if n == 1 else 'people'}",
+        started=datetime.now().isoformat(timespec="seconds"),
+        note="it goes out as soon as ReportFlow is running and can reach the mail server",
+    )
+
+
+def owed(record: RunRecord) -> RunStep | None:
+    """This run's alert that is still to be sent."""
+    return next(
+        (s for s in record.steps if s.text.startswith(ALERT_STEP) and s.state == "running"), None
+    )
+
+
+def too_late(since: str | None) -> bool:
+    """Is this moment so long ago that an alert about it helps nobody any more?"""
+    try:
+        return datetime.now() - datetime.fromisoformat(since or "") > TOO_LATE_AFTER
+    except ValueError:
+        return True
+
+
+def not_needed(record: RunRecord, history: Iterable[RunRecord]) -> str:
+    """Why an alert that had to wait has no point any more; "" when it still has.
+    ``history`` is the job's runs, newest first."""
+    step = owed(record)
+    if step is None or too_late(step.started):
+        return "it is more than two days old"
+    runs = list(history)
+    at = next((i for i, r in enumerate(runs) if r.run_id == record.run_id), len(runs))
+    since = [r for r in runs[:at] if r.trigger is RunTrigger.SCHEDULED]
+    if any(r.status is RunStatus.SUCCESS for r in since):
+        return "a later scheduled run worked"
+    if any(alerted(r) and _problem(r) == _problem(record) for r in since):
+        return "a later run already reported the same problem"
+    if not should_alert(record, failures_before(runs, record)):
+        return "the same problem was already reported"
+    return ""
 
 
 def failures_before(history: Iterable[RunRecord], current: RunRecord) -> list[RunRecord]:

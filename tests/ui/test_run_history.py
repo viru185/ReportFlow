@@ -123,6 +123,24 @@ def test_a_failed_run_says_what_happened_and_what_to_do(qtbot):
     assert not dlg.tech.isHidden() and dlg.tech_toggle.text().startswith("▾")
 
 
+def test_an_alert_still_to_be_sent_says_when_it_goes_out(qtbot):
+    """0.17.1: a run cut off by the service stopping is alerted after the next start."""
+    alert = {
+        "text": "Emailing a failure alert to 2 test people",
+        "started": "2026-12-16T07:00:31",
+        "ended": None,
+        "state": "running",
+        "note": "it goes out as soon as ReportFlow is running and can reach the mail server",
+    }
+    dlg = _dialog(qtbot, [{**FAILED, "steps": [*FAILED["steps"], alert]}])
+    steps = _texts(dlg.steps_grid)
+    assert "Emailing a failure alert to 2 test people…" in steps
+    assert "It goes out as soon as ReportFlow is running and can reach the mail server." in steps
+    closed = {**alert, "ended": alert["started"], "state": "stopped", "note": "not sent — why"}
+    dlg = _dialog(qtbot, [{**FAILED, "steps": [*FAILED["steps"], closed]}])
+    assert "Not sent — why." in _texts(dlg.steps_grid)
+
+
 def test_a_report_some_people_were_refused_says_who(qtbot):
     """0.17.1: the mail server took it for two of three addresses."""
     from reportflow.core.email import refused_text, refused_warning

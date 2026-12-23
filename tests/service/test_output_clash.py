@@ -131,7 +131,7 @@ def test_a_run_that_never_started_says_nothing_about_file_names(tmp_path):
     slot, _, record = launcher._prepare(config, config.jobs[1], RunTrigger.SCHEDULED)
     assert record.warnings
     slot.stop_by = "CORP\\tester"
-    launcher._record_not_started(slot, record)
+    launcher._record_not_started(config, config.jobs[1], record, slot)
     stored = launcher.run_store.get(record.run_id)
     assert stored is not None and stored.status is RunStatus.STOPPED and stored.warnings == []
     launcher._forget(slot)

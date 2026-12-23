@@ -241,7 +241,8 @@ at the group's place. To change it:
 - **Production** (green pill) — runs email the *Production* recipients. Promote a job with the
   card's **Move to production** button; the confirmation shows exactly who will receive future
   reports. A job in Production can be moved back to Testing on the editor's Email tab.
-- Failures never send email — check the logs instead.
+- A report that fails is not emailed. When a *scheduled* run fails, the job's Test recipients
+  get a [failure alert](#failurealerts) instead.
 - Emails attach the output Excel and the PDFs, and show how long the run took.
 - Every run's history entry has an **email:** line — sent to how many recipients, or exactly why
   nothing was sent.
@@ -402,7 +403,8 @@ is not a failure. Stopping a run that is still waiting simply takes it out of th
   - **Timed out** — it reached the job's [time limit](#advanced); the last step is named.
   - **Stopped** — someone clicked Stop (not a failure).
   - **Interrupted** — the ReportFlow service stopped or restarted while the run was in flight (for
-    example during an update). Nothing was emailed; run it again.
+    example during an update). Nothing was emailed; run it again. A scheduled run sends its
+    [failure alert](#failurealerts) once ReportFlow is running again.
 - **Logs → Application logs (technical)** — the full rolling logs of the Service, Worker and UI,
   for support. Switch between them with one click, filter by level, search the text, read it
   colour-coded by severity. To see what a job's runs did, use the job's own **Logs** instead.
@@ -689,8 +691,11 @@ Production recipients never get these. Runs started by hand don't send them (you
 nor do runs someone stopped. The same problem again within a day is not repeated, so a job that
 runs every 15 minutes sends one alert, not dozens; a different problem alerts at once.
 
-Each alert shows in that run's steps (*Emailed a failure alert to 2 test people*). Switch them
-off under File → Settings → Email → **Failure alerts**.
+Each alert shows in that run's steps (*Emailed a failure alert to 2 test people*). When ReportFlow
+or the server stops during a scheduled run, the alert waits there (*Emailing a failure alert…*)
+and goes out as soon as ReportFlow is running again and can reach the mail server — unless a later
+scheduled run worked, or more than two days have passed. Switch alerts off under File → Settings →
+Email → **Failure alerts**.
 
 ### Sending logs to the developer {#exportlogs}
 

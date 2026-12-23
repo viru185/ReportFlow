@@ -334,6 +334,21 @@ class RunStore:
             ).fetchall()
         return [self._from_row(r) for r in rows]
 
+    def list_with_open_step(self, text: str) -> builtins.list[RunRecord]:
+        """Runs with an unfinished step that starts with ``text``, oldest first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM runs WHERE instr(steps, ?) AND instr(steps, '\"running\"') "
+                "ORDER BY COALESCE(started_at, ''), rowid",
+                (json.dumps(text)[1:-1],),  # as it is stored: anything but ASCII is escaped
+            ).fetchall()
+        runs = [self._from_row(r) for r in rows]
+        return [
+            r
+            for r in runs
+            if any(s.text.startswith(text) and s.state == "running" for s in r.steps)
+        ]
+
     def latest_success_for_job(self, job_name: str) -> RunRecord | None:
         """The most recent successful run that produced an output file (for 'open last
         report' — a later failure must not hide the last good output)."""
