@@ -63,9 +63,10 @@ def alerted(record: RunRecord) -> bool:
     return any(s.text.startswith(ALERT_STEP) and s.state in ("ok", "warning") for s in record.steps)
 
 
-def owed_step(config: AppConfig, job: JobConfig | None) -> RunStep:
-    """The open step of an alert that is due and not sent yet. (Without a job: the settings
-    can't be read, so nobody knows yet who gets it.)"""
+def owed_step(config: AppConfig, job: JobConfig | None, *, waits: bool = True) -> RunStep:
+    """The open step of an alert that is due and not sent yet; ``waits``: it isn't sent right
+    now, so say when. (Without a job: the settings can't be read, so nobody knows yet who gets
+    it.)"""
     text = ALERT_STEP
     if job is not None:
         n = len(resolve_recipients(job, config, is_test=True).all_addresses())
@@ -73,7 +74,9 @@ def owed_step(config: AppConfig, job: JobConfig | None) -> RunStep:
     return RunStep(
         text=text,
         started=datetime.now().isoformat(timespec="seconds"),
-        note="it goes out as soon as ReportFlow is running and can reach the mail server",
+        note="it goes out as soon as ReportFlow is running and can reach the mail server"
+        if waits
+        else "",
     )
 
 

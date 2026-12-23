@@ -694,10 +694,25 @@ class RunHistoryDialog(QDialog):
             bar.setValue(bar.maximum())
 
     def _poll(self) -> None:
+        """Follow the selected run for as long as something can still happen to it. A run that is
+        over still emails its report, and its failure alert can go out much later: until 0.17.1 the
+        window stopped before that, and went on saying what was no longer true."""
         item = self.runs.currentItem()
-        if item and item.data(_ROLE)["status"] == "running":
-            self.reload()
-            self._show_selected()
+        if item is None:
+            return
+        run = item.data(_ROLE)
+        if run["status"] != "running":
+            alerting = any(step.get("state") == "running" for step in run.get("steps") or [])
+            if run.get("email_note") and not alerting:
+                return
+            try:
+                now = self._api.get_run(run["run_id"])
+            except ApiError:
+                return
+            if all(now.get(key) == value for key, value in run.items()):
+                return  # no news: drawing it again would take away what someone has marked
+        self.reload()
+        self._show_selected()
 
 
 def _reveal(path: str) -> None:

@@ -141,6 +141,40 @@ def test_an_alert_still_to_be_sent_says_when_it_goes_out(qtbot):
     assert "Not sent — why." in _texts(dlg.steps_grid)
 
 
+def test_the_window_follows_a_run_until_its_emails_are_out(qtbot, monkeypatch):
+    """0.17.1: a run is over before its report or its failure alert is emailed. The window stopped
+    looking then, and said for good that the alert was still waiting."""
+    alert = {
+        "text": "Emailing a failure alert to 2 test people",
+        "started": "2026-12-16T07:00:31",
+        "ended": None,
+        "state": "running",
+        "note": "",
+    }
+    sent = {**alert, "ended": "2026-12-16T07:00:36", "state": "ok"}
+    failing = {**FAILED, "steps": [*FAILED["steps"], alert]}
+    dlg = _dialog(qtbot, [failing, {**GOOD, "email_note": None}])
+    drawn = []
+    show = dlg._show_selected
+    monkeypatch.setattr(dlg, "_show_selected", lambda: (drawn.append(1), show()))
+    dlg._poll()
+    assert "Emailing a failure alert to 2 test people…" in _texts(dlg.steps_grid)
+    assert drawn == []  # no news: what someone is marking to copy it stays marked
+    dlg._api._runs = [{**FAILED, "steps": [*FAILED["steps"], sent]}, {**GOOD, "email_note": None}]
+    dlg._poll()
+    assert "Emailed a failure alert to 2 test people" in _texts(dlg.steps_grid) and drawn == [1]
+
+    dlg.runs.setCurrentRow(1)
+    assert dlg.headline.text() == "Built, with 1 thing to check."
+    dlg._api._runs = [FAILED, GOOD]
+    dlg._poll()
+    assert dlg.headline.text() == "Built and emailed to 3 people, with 1 thing to check."
+    drawn.clear()
+    monkeypatch.setattr(dlg._api, "get_run", lambda run_id: drawn.append("asked"))
+    dlg._poll()  # over for good
+    assert drawn == []
+
+
 def test_a_start_that_never_happened_has_no_steps_and_no_log(qtbot):
     """0.17.1: the computer slept through it. Nothing is missing from the history then."""
     missed = {

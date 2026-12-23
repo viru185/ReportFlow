@@ -1011,7 +1011,7 @@ class Launcher:
                 record.duration_seconds = result.duration_seconds
             if not result.ok:
                 record.error_summary = (result.message or "run failed").strip()[:500]
-        self._owe_alert(config, job, record)
+        self._owe_alert(config, job, record, waits=self._closing)
         self.run_store.upsert(record)
         logger.info("Run {} finished: status={} exit={}", request.run_id, record.status, exit_code)
         if result is not None:
@@ -1116,7 +1116,9 @@ class Launcher:
             and bool(config.smtp.host)
         )
 
-    def _owe_alert(self, config: AppConfig, job: JobConfig | None, record: RunRecord) -> None:
+    def _owe_alert(
+        self, config: AppConfig, job: JobConfig | None, record: RunRecord, *, waits: bool = True
+    ) -> None:
         """Add the open step of a failure alert to a run that needs one, for the caller to save
         with the run: whatever happens to this service next, the alert is not forgotten."""
         if record.trigger is not RunTrigger.SCHEDULED or record.status not in FAILURE_STATUSES:
@@ -1130,7 +1132,7 @@ class Launcher:
         try:
             streak = alerts.failures_before(self.run_store.list(job.name, limit=200), record)
             if alerts.should_alert(record, streak):
-                record.steps = [*record.steps, alerts.owed_step(config, job)]
+                record.steps = [*record.steps, alerts.owed_step(config, job, waits=waits)]
         except Exception as e:  # noqa: BLE001 — an alert must never fail the run
             logger.error("Could not prepare the alert for run {}: {}", record.run_id, e)
 

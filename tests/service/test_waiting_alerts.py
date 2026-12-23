@@ -142,6 +142,27 @@ def test_an_alert_cut_off_while_it_is_being_sent_is_sent_later(tmp_path, monkeyp
     assert record.status is RunStatus.FAILED and _alert(launcher, record.run_id).state == "running"
 
 
+def test_an_alert_sent_at_once_does_not_say_that_it_waits(tmp_path, monkeypatch):
+    """Someone watching the run fail would think that the mail server can't be reached."""
+    monkeypatch.setenv("REPORTFLOW_FAKE_MODE", "fail")
+    launcher = _launcher(tmp_path, _config(_live_job(tmp_path)))
+    shown = []
+
+    def sending(*args):
+        (run,) = launcher.run_store.list("daily")
+        shown.append(_alert(launcher, run.run_id))
+        return {}
+
+    monkeypatch.setattr(alerts, "send", sending)
+    launcher.run_job_by_name("daily", RunTrigger.SCHEDULED)
+    (step,) = shown
+    assert (step.text, step.state, step.note) == (
+        "Emailing a failure alert to 2 test people",
+        "running",
+        "",
+    )
+
+
 # -- the next start --------------------------------------------------------------------------
 
 
