@@ -198,6 +198,25 @@ def test_edits_on_other_tabs_count_while_the_schedule_cant_be_saved(qtbot):
         assert dlg.is_dirty()
 
 
+def test_characters_nobody_can_see_are_not_saved(qtbot):
+    """A web page or chat adds them. Between two spaces one counts as a sixth part: the editor
+    read past it, called the rule fine, and Save showed the service's raw refusal."""
+    saved = []
+    with _service_with() as api:
+        dlg = _editor(qtbot, [], save_handler=lambda d: saved.append(api.create_job(d.payload())))
+        row = dlg.schedule.add_rule(ScheduleRule(kind="cron"))
+        row.cron_edit.setPlainText("0 6 * * MON \u200b\n\u200b\n0 7 \u200e * * 1\u20135\u2060")
+        assert dlg.schedule.summary.property("state") == "" and not row.conflict.text()
+        dlg._on_save()
+        assert saved == [{"ok": True, "name": "daily"}]
+        rules = api.get_job("daily")["job"]["schedule_crons"]
+        assert [rule.split() for rule in rules] == [
+            ["0", "6", "*", "*", "MON"],
+            ["0", "7", "*", "*", "1\u20135"],  # what can be seen stays as typed
+        ]
+        assert api.list_jobs()[0]["schedule_problems"] == []
+
+
 def _schedule_line(window, name):
     """What the job's card says about its schedule ("" when nothing is wrong), and the tooltip."""
     from reportflow.ui.kit import ElidedLabel

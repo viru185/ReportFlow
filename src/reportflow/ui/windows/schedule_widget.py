@@ -361,8 +361,10 @@ class _RuleRow(QFrame):
     def to_rule(self) -> ScheduleRule:
         kind = self.kind.currentData()
         if kind == "cron":
-            crons = [line for line in self.cron_edit.toPlainText().splitlines() if line.strip()]
-            return ScheduleRule(kind="cron", crons=crons)
+            # Without what a paste brings along unseen: everything here would read past it, but
+            # the service refuses to save a rule with six parts.
+            lines = cron_rules.visible(self.cron_edit.toPlainText()).splitlines()
+            return ScheduleRule(kind="cron", crons=[line for line in lines if line.strip()])
         return ScheduleRule(
             kind=kind,
             times=self.times(),

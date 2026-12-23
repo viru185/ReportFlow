@@ -40,7 +40,7 @@ def _one_week(service: SchedulerService, trigger_id: str) -> str:
 
 
 def test_weekday_numbers_start_the_job_on_the_standard_days():
-    """0.17.0 took 0 for Monday: these numbers ran a day late (7 never), MON-FRI/2 on Mondays."""
+    """0.17.0 took 0 for Monday: these numbers ran a day late (7 never), MON-FRI/2 every day."""
     rules = {
         "0 6 * * 1": "Mon",
         "0 6 * * 1-5": "Mon Tue Wed Thu Fri",

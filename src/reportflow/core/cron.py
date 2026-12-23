@@ -63,21 +63,22 @@ _WEEKDAY = _Part(
 )
 _LONGEST_MONTH = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)  # 29 February does come
 
-# Word, Outlook and Teams turn "-" into a long dash and add characters nobody can see.
-_PASTED = str.maketrans(
-    "\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-" * 7, "\u200b\u200c\u200d\u2060\ufeff"
-)
+# Word, Outlook and Teams turn "-" into a long dash; web pages and chats add characters nobody
+# can see (zero-width spaces, text direction marks, soft hyphens).
+_DASHES = str.maketrans("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-" * 7)
+_UNSEEN = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]")
 # Up to 0.17.0 whatever followed a name was ignored, so saved rules may have it: "MON;WED" and
 # "MON/WED" mean a list (they ran on Mondays only), the dots of "Mon.-Fri." mean nothing.
 _COMMA = re.compile(r";|(?<=[^\W\d_])[&+|/](?=[^\W\d_])")
 _AFTER_NAME = re.compile(r"(?<=[^\W\d_])[^\w*?#/,-]+(?=[,-]|$)")
 _ITEM = re.compile(r"(?:\*|(\w+)(?:-(\w+))?)(?:/(\d{1,9}))?")  # *, a or a-b; each with /n
 _NTH_WEEKDAY = re.compile(r"([^\W\d_]+)#([1-5])")  # MON#1, the first Monday
+_LAST_DAY = re.compile(r"last([-_]?day([-_]?of[-_]?month)?)?", re.IGNORECASE)
 
 
 def parse(expr: str) -> CronFields:
     """What ``expr`` means, or a ValueError that tells the user what to change in it."""
-    parts = expr.translate(_PASTED).split()
+    parts = _split(expr)
     try:
         return _read(parts)
     except ValueError as e:
@@ -93,6 +94,16 @@ def problems(exprs: Iterable[str]) -> list[str]:
         except ValueError as e:
             found.append(str(e))
     return found
+
+
+def visible(text: str) -> str:
+    """``text`` without the characters nobody can see. For whoever takes over a typed rule: one
+    of them between two spaces would count as a part of it in the job's settings."""
+    return _UNSEEN.sub("", text)
+
+
+def _split(expr: str) -> list[str]:
+    return visible(expr).translate(_DASHES).split()
 
 
 def _read(parts: list[str]) -> CronFields:
@@ -113,10 +124,7 @@ def _read(parts: list[str]) -> CronFields:
 
     minutes = _numbers(_MINUTE, _items(_MINUTE, minute))
     hours = _numbers(_HOUR, _items(_HOUR, hour))
-    all_days = _items(_DAY, day)
-    dates = [item for item in all_days if item.lower() not in ("last", "lastday")]
-    has_last = len(dates) < len(all_days)
-    days = _numbers(_DAY, dates)
+    days, has_last = _dates(day)
     months = _numbers(_MONTH, _items(_MONTH, month))
     weekdays = {n % 7 for n in _numbers(_WEEKDAY, _items(_WEEKDAY, weekday))}
     if not has_last and min(days) > max(_LONGEST_MONTH[m - 1] for m in months):
@@ -143,17 +151,36 @@ def _items(part: _Part, text: str) -> list[str]:
     return items
 
 
+def _dates(day: str) -> tuple[set[int], bool]:
+    """The numbers in the day of the month, and whether it also names the last day."""
+    items = _items(_DAY, day)
+    dates = [item for item in items if not _LAST_DAY.fullmatch(item)]
+    return _numbers(_DAY, dates), len(dates) < len(items)
+
+
 def _nth_weekday(day: str, weekday: str) -> tuple[str, str]:
-    """``* MON#1`` (the first Monday) as the day and weekday that say the same: ``1-7 MON``."""
-    hits = [_NTH_WEEKDAY.fullmatch(item) for item in weekday.split(",") if item]
-    names = {hit[1].upper() if hit else "" for hit in hits}
-    if day != "*" or len(names) != 1 or "" in names:
-        raise ValueError(
-            f"“{_short(weekday)}” can't be used here. For the first Monday of a month write 1-7 "
-            "as the day and MON as the weekday: 0 6 1-7 * MON."
-        )
-    ends = [7 * int(hit[2]) for hit in hits if hit]
-    return ",".join(f"{end - 6}-{min(end, _DAY.last)}" for end in ends), names.pop()
+    """``* MON#1`` (the first Monday) as the day and weekday that say the same: ``1-7 MON``.
+
+    A day given as well must match too, as everywhere: ``1-7 MON#1`` is the first Monday (saved
+    rules have it: #1 was ignored) and ``1-3 MON#1`` the first one if it comes that early."""
+    refused = ValueError(
+        f"“{_short(weekday)}” can't be used here. For the first Monday of a month write 1-7 as "
+        "the day and MON as the weekday: 0 6 1-7 * MON."
+    )
+    given, has_last = _dates(day)
+    dates: dict[int, set[int]] = {}  # each weekday's days of the month
+    for item in _items(_WEEKDAY, weekday):
+        nth = _NTH_WEEKDAY.fullmatch(item)
+        if nth is None and "#" in item:
+            raise refused  # 1#1: tools disagree on which day 1 is
+        end = 7 * int(nth[2]) if nth else 0
+        week = given & set(range(end - 6, end + 1)) if nth else given
+        for number in _numbers(_WEEKDAY, [nth[1] if nth else item]):
+            dates.setdefault(number % 7, set()).update(week)
+    first, *others = dates.values()
+    if has_last or not first or any(days != first for days in others):
+        raise refused  # it never comes, or takes more than one rule
+    return ",".join(map(str, sorted(first))), ",".join(map(str, dates))
 
 
 def _numbers(part: _Part, items: list[str]) -> set[int]:

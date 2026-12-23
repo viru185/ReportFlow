@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from apscheduler.triggers.cron import CronTrigger
 
-from reportflow.core.cron import parse, problems
+from reportflow.core.cron import parse, problems, visible
 
 WEEKDAYS = "mon,tue,wed,thu,fri"
 
@@ -47,7 +47,7 @@ def _days(expr: str) -> set[str]:
         ("FRI-MON", "fri,sat,sun,mon"),
         ("MON-SUN", "sun,mon,tue,wed,thu,fri,sat"),
         ("MON-5", WEEKDAYS),
-        # 0.17.0 read only the first name of these, so they ran every Monday.
+        # 0.17.0 read only the names these start with: MON-FRI every day, the others Mondays.
         ("MON-FRI/2", "mon,wed,fri"),
         ("MON/2", "mon,wed,fri"),
         ("MON;WED;FRI", "mon,wed,fri"),
@@ -71,6 +71,7 @@ def test_weekdays_mean_what_they_say(weekday, days):
         ("00 06 01,15 jan,JULY *", ("0", "6", "1,15", "1,7", "*")),
         ("0 6 1\u20135 JAN\u2013MAR *", ("0", "6", "1,2,3,4,5", "1,2,3", "*")),
         ("0 6 last,15 * *", ("0", "6", "15,last", "*", "*")),
+        ("0 6 last-day,Last_Day_Of_Month * *", ("0", "6", "last", "*", "*")),
         # "Every 60 minutes" is the whole part: once, at its start.
         ("*/60 */24 */31 */12 *", ("0", "0", "1", "1", "*")),
         ("0-59 0-23/1 1-31 1-12 0-6", ("*", "*", "*", "*", "*")),
@@ -78,8 +79,15 @@ def test_weekdays_mean_what_they_say(weekday, days):
         ("0 6 * * MON#1", ("0", "6", "1,2,3,4,5,6,7", "*", "mon")),
         ("0 6 * * fri#1,fri#5", ("0", "6", "1,2,3,4,5,6,7,29,30,31", "*", "fri")),
         ("0 6 1-7 * MON", ("0", "6", "1,2,3,4,5,6,7", "*", "mon")),
+        # … and with a day given as well, the days that are in both.
+        ("0 6 1-7 * MON#1", ("0", "6", "1,2,3,4,5,6,7", "*", "mon")),
+        ("0 6 6-9 * tue#2", ("0", "6", "8,9", "*", "tue")),
+        ("0 6 1-14 * MON#1,MON#2", ("0", "6", ",".join(map(str, range(1, 15))), "*", "mon")),
+        ("0 6 * * MON#1,FRI#1", ("0", "6", "1,2,3,4,5,6,7", "*", "mon,fri")),
+        ("0 6 1-7 * MON#1,FRI", ("0", "6", "1,2,3,4,5,6,7", "*", "mon,fri")),
         # Pasted from a web page or chat: spaces that aren't, characters nobody can see.
         ("\ufeff0\u00a06 * * MON\u200b", ("0", "6", "*", "*", "mon")),
+        ("\u200b 0 6\u200e * * \u202aMON\u2013FRI\u202c \u2060", ("0", "6", "*", "*", WEEKDAYS)),
     ],
 )
 def test_the_parts_become_plain_lists(expr, fields):
@@ -91,14 +99,19 @@ def test_every_rule_that_ran_right_before_still_runs_at_the_same_moments():
     compared with the reading they had then — over a year end and both clock changes."""
     minutes = ["0", "*/7", "0/15,59", "10-50/20", "*"]
     hours = ["6", "*", "*/5", "8/2", "00,23", "1-3", "6-8/2", "2"]
-    dates = ["*", "1", "01,15", "last", "LAST", "last,15", "lastday", "1-7", "1/7", "*/10", "31"]
+    dates = ["*", "1", "01,15", "last", "Last-Day", "last,15", "lastday", "1-7", "1/7", "*/10"]
+    dates += ["31", "last_day,3", "lastdayofmonth"]
     months = ["*", "3,11", "JAN", "mar-nov", "Dec.", "*/5", "1-12/11"]
     weekdays = ["*", "MON", "mon-fri", "SAT-SUN", "Sun,mon", "MON;", "Tue.", "FRI,FRI", "SAT,*"]
     zone = ZoneInfo("America/New_York")
     starts = [datetime(2026, 12, 30, 23, 1), datetime(2027, 3, 13, 22), datetime(2027, 11, 6, 22)]
+    fields = (minutes, hours, dates, months, weekdays)
+    # The lists' lengths share no factor, so these are 200 different rules.
+    rules = [" ".join(part[i % len(part)] for part in fields) for i in range(200)]
+    # "#1" was ignored, so these ran right only because the days say the same.
+    rules += ["0 6 1-7 * MON#1", "0 6 8-14 * TUE#2", "0 6 1,2,3 * mon#1,Fri#1", "0 6 29-31 * SAT#5"]
     checked = 0
-    for i in range(200):  # the lists' lengths share no factor, so these are 200 different rules
-        expr = " ".join(part[i % len(part)] for part in (minutes, hours, dates, months, weekdays))
+    for expr in rules:
         before = CronTrigger.from_crontab(expr, timezone=zone)
         now = CronTrigger(**parse(expr)._asdict(), timezone=zone)
         for start in starts:
@@ -145,6 +158,11 @@ def test_every_rule_that_ran_right_before_still_runs_at_the_same_moments():
         ("0 6 * * MON#1,FRI#2", "0 6 1-7 * MON"),
         ("0 6 * * MON#1,FRI", "0 6 1-7 * MON"),
         ("0 6 15 * MON#1", "0 6 1-7 * MON"),
+        ("0 6 1-7 * MON#1,FRI#2", "0 6 1-7 * MON"),
+        ("0 6 last * MON#5", "0 6 1-7 * MON"),
+        ("0 6 32 * MON#1", "the day of the month (3rd part) must be 1-31"),
+        ("0 6 * * FUNDAY#1", "the weekday (5th part) must be MON-SUN"),
+        ("0 6 lastweekday * *", "or last for the last day, not “lastweekday”"),
         ("0 6 * * MON#6", "0 6 1-7 * MON"),
         ("0 6 * *", "4 parts, but a rule needs 5: minute hour day month weekday"),
         ("0 0 6 * * *", "6 parts, but a rule needs 5"),
@@ -191,6 +209,11 @@ def test_a_day_that_never_comes_is_refused(expr):
 def test_a_day_that_comes_now_and_then_is_fine(expr):
     trigger = CronTrigger(**parse(expr)._asdict())
     assert trigger.get_next_fire_time(None, datetime(2027, 1, 1).astimezone())
+
+
+def test_visible_drops_only_what_nobody_can_see():
+    assert visible("0 6 * * MON \u200b") == "0 6 * * MON "
+    assert visible("\ufeff0\u00a06\t1\u20135 * *") == "0\u00a06\t1\u20135 * *"
 
 
 def test_problems_lists_only_the_rules_that_cant_run_in_order():
