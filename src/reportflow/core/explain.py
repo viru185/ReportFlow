@@ -30,7 +30,7 @@ _FIX_PI = (
     "Open Settings → Service account → Fix PI DataLink (or tick “Fix automatically before "
     "each run” there), then run the job again."
 )
-_EXPORT_LOGS = "If it happens again, use Help → Export logs and send the file to support."
+_EXPORT_LOGS = "If it happens again, use Logs → Export logs to zip and send the file to support."
 _TIMEOUT_TODO = (
     "If the report is simply large, raise Time limit in Edit → Advanced. If it usually "
     "finishes quickly, run it by hand and watch what it waits for."
@@ -338,6 +338,13 @@ _WARNINGS: list[_Rule] = [
         "advanced",
     ),
     _rule(
+        r"chart tab (?P<q>['\"])(?P<sheet>.+?)(?P=q) has no data",
+        "The chart “{sheet}” is empty: the sheet it reads from has no values.",
+        "Open the report and check that chart. If it should show something, open the workbook on "
+        "the server and look at the sheet it reads from.",
+        "advanced",
+    ),
+    _rule(
         r"chart tab (?P<q>['\"])(?P<sheet>.+?)(?P=q) reads from sheet "
         r"(?P<p>['\"])(?P<source>.+?)(?P=p), which is not in the saved",
         "The chart “{sheet}” is broken in the Excel file in the output folder: the sheet it "
@@ -458,6 +465,20 @@ def warnings(texts: Iterable[str]) -> list[Plain]:
             seen.add(plain.headline)
             out.append(plain)
     return out
+
+
+def split_notes(note: str) -> list[str]:
+    """The warnings in a step's note, which holds them joined with "; " — and some have one
+    inside ("… is broken there; tick that sheet too"). A piece no rule knows belongs to the
+    warning before it."""
+    parts: list[str] = []
+    for piece in note.split("; "):
+        known = any(rule.apply(piece, "warning") for rule in _WARNINGS)
+        if known or not parts:
+            parts.append(piece)
+        else:
+            parts[-1] += f"; {piece}"
+    return parts
 
 
 _WORKBOOK_PREFIX = re.compile(r"^(?P<file>[^:\n'\"]+\.xls[xmb]?): ", re.IGNORECASE)

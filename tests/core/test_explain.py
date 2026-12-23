@@ -264,6 +264,20 @@ def test_the_whole_run_in_one_line():
     assert "nobody was logged on" in failed.headline
 
 
+def test_a_warning_with_a_semicolon_inside_stays_one_warning():
+    from reportflow.worker.excel import ExcelRun
+
+    run = ExcelRun()
+    run._chart_tab_sources = {"Trend": ["Data"]}
+    (broken,) = run.broken_chart_warnings(["Trend"], ["Trend"], "emailed")
+    cells = "sheet 'A': 2 error cell(s) (#REF!) — delivered anyway"
+    assert "; " in broken
+    assert explain.split_notes(f"{broken}; {cells}; {broken}") == [broken, cells, broken]
+    assert explain.split_notes("nobody knows this; nor this") == ["nobody knows this; nor this"]
+    (one,) = explain.warnings(explain.split_notes(broken))
+    assert one.headline.endswith("“Data”, isn't in that file.")
+
+
 def test_every_message_the_worker_writes_is_known():
     """Each failure the code can raise has a catalogue entry (no technical fallback)."""
     messages = [

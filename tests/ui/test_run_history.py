@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from PySide6.QtCore import Qt
+
+from reportflow.ui.kit import WrapLabel
 from reportflow.ui.windows.log_view import RunHistoryDialog, run_summary_line, took, when
 
 from .test_ui import FakeApi
@@ -173,6 +176,25 @@ def test_the_window_follows_a_run_until_its_emails_are_out(qtbot, monkeypatch):
     monkeypatch.setattr(dlg._api, "get_run", lambda run_id: drawn.append("asked"))
     dlg._poll()  # over for good
     assert drawn == []
+
+
+def test_a_closed_window_stops_asking(qtbot):
+    """It lives on in memory: each one asked every two seconds for as long as the app was open."""
+    dlg = _dialog(qtbot, [FAILED])
+    dlg.show()
+    assert dlg._timer.isActive()
+    dlg.close()
+    assert not dlg._timer.isActive()
+
+
+def test_a_sheet_name_with_tags_is_shown_as_it_is(qtbot):
+    warning = "sheet 'T<b>r</b>end': 3 error cell(s) (#REF!) — delivered anyway"
+    step = {**GOOD["steps"][0], "state": "warning", "note": warning}
+    dlg = _dialog(qtbot, [{**GOOD, "warnings": [warning], "steps": [step]}])
+    said = [dlg.headline, dlg.detail, dlg.todo]
+    said += [w for box in (dlg.checks_box, dlg.steps_box) for w in box.findChildren(WrapLabel)]
+    assert sum("T<b>r</b>end" in w.text() for w in said) >= 2
+    assert all(w.textFormat() == Qt.TextFormat.PlainText for w in said)
 
 
 def test_a_start_that_never_happened_has_no_steps_and_no_log(qtbot):

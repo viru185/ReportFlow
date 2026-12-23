@@ -80,6 +80,14 @@ _STEP_MARKS = {
 }
 
 
+def _said(text: str = "") -> WrapLabel:
+    """A sentence about a run, shown as it is: it can quote a sheet called "T<b>1</b>"."""
+    label = WrapLabel()
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setText(text)
+    return label
+
+
 def _live_text(live: dict) -> str:
     """What an in-flight run is doing, for the technical details."""
     if not live:
@@ -233,14 +241,14 @@ class RunHistoryDialog(QDialog):
         self.stop_button.hide()
         head.addWidget(self.stop_button, 0, Qt.AlignmentFlag.AlignTop)
         card_lay.addLayout(head)
-        self.headline = WrapLabel("Select a run")
+        self.headline = _said("Select a run")
         self.headline.setObjectName("runHeadline")
         card_lay.addWidget(self.headline)
-        self.detail = WrapLabel("")
+        self.detail = _said()
         self.detail.setProperty("muted", True)
         self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         card_lay.addWidget(self.detail)
-        self.todo = WrapLabel("")
+        self.todo = _said()
         self.todo.setObjectName("runTodo")
         card_lay.addWidget(self.todo)
         # A link, not a button: it lines up with the text above it.
@@ -353,6 +361,7 @@ class RunHistoryDialog(QDialog):
         self._timer.setInterval(2000)
         self._timer.timeout.connect(self._poll)
         self._timer.start()
+        self.finished.connect(self._timer.stop)  # a closed window lives on in memory
 
         self.reload()
 
@@ -518,7 +527,7 @@ class RunHistoryDialog(QDialog):
             icon.setProperty("muted", tone == "muted")
             icon.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
             text = explain.step_label(str(step.get("text") or ""), state)
-            label = WrapLabel(f"{text}…" if state == "running" else text)
+            label = _said(f"{text}…" if state == "running" else text)
             seconds = explain.step_seconds(step)
             length = QLabel(took(seconds) if seconds is not None and state != "running" else "")
             length.setProperty("muted", True)
@@ -529,7 +538,7 @@ class RunHistoryDialog(QDialog):
             row += 1
             why = self._step_note(step, state)
             if why:
-                note = WrapLabel(why)
+                note = _said(why)
                 note.setProperty("muted", True)
                 note.setProperty("size", "small")
                 self.steps_grid.addWidget(note, row, 1, 1, 2)
@@ -545,8 +554,7 @@ class RunHistoryDialog(QDialog):
             return ""
         if waiting or state == "stopped":
             return note[:1].upper() + note[1:] + "."
-        plain = [explain.warning(part) for part in note.split("; ")]
-        return " ".join(dict.fromkeys(p.headline for p in plain if p is not None))
+        return " ".join(p.headline for p in explain.warnings(explain.split_notes(note)))
 
     def _caption(self, row: int, text: str, *, centred: bool = False) -> None:
         caption = QLabel(text)
@@ -577,12 +585,12 @@ class RunHistoryDialog(QDialog):
         if attachments is not None and r.get("status") == "success":
             self._caption(row, "Attached")
             names = ", ".join(Path(p).name for p in attachments) or "nothing"
-            self.files_grid.addWidget(WrapLabel(names), row, 1, 1, 2)
+            self.files_grid.addWidget(_said(names), row, 1, 1, 2)
             row += 1
         mail = explain.email(r.get("email_note"))
         if mail is not None:
             self._caption(row, "Email")
-            value = WrapLabel(mail.headline)
+            value = _said(mail.headline)
             # "Not emailed — …" is a plain fact, not news: grey, not blue.
             value.setProperty("tone", _TONE_LABEL.get(mail.tone, "") if mail.tone != "info" else "")
             value.setProperty("muted", mail.tone == "info")
@@ -599,11 +607,11 @@ class RunHistoryDialog(QDialog):
             lay = QVBoxLayout(box)
             lay.setContentsMargins(0, 0, 0, 0)
             lay.setSpacing(2)
-            head = WrapLabel(f"⚠  {p.headline}")
+            head = _said(f"⚠  {p.headline}")
             head.setProperty("tone", "warning")
             lay.addWidget(head)
             if p.todo:
-                todo = WrapLabel(p.todo)
+                todo = _said(p.todo)
                 todo.setProperty("muted", True)
                 todo.setContentsMargins(22, 0, 0, 0)
                 lay.addWidget(todo)
