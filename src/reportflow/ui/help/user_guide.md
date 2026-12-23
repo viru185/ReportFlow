@@ -623,6 +623,34 @@ session instead of the service's.
 ReportFlow's service account then starts its own Excel whether or not anyone is logged on. Nothing
 else on the server changes.
 
+### ReportFlow can't read its settings file {#settings-file}
+
+Your jobs and settings are kept in one text file,
+`C:\ProgramData\ReportFlow\config\reportflow.toml`. When the service can't read it — mostly after
+the file was changed by hand — the dashboard says so instead of listing the jobs. No job runs and
+nothing can be saved until the file can be read again. ReportFlow doesn't change the file, and
+keeps a copy next to it: `reportflow.toml.invalid-` with the date and time.
+
+**To repair it**, click **Open folder** on the dashboard, open the file in Notepad, correct what
+the dashboard names (often with the line number) and save it. The usual causes:
+
+- A path with single backslashes. Write each one twice (`"C:\\Reports"`) or use `/`
+  (`"C:/Reports"`).
+- A missing quote, comma or bracket.
+- The file isn't saved as UTF-8. In Notepad: File → Save as → Encoding → UTF-8.
+- A newer version of ReportFlow saved the file. Install that version again.
+
+ReportFlow notices by itself, loads the jobs and carries on with their schedules; no restart is
+needed. The same goes for a file another program had open: it is read as soon as it is free. Only
+if your site gave ReportFlow another port in this file (`api_port`) does the app ask you, once the
+file is repaired, to restart the ReportFlow service one time.
+
+**If it can't be repaired**, click **Start with empty settings…**. All jobs and settings are then
+gone from ReportFlow, and you set them up again or [import](#transfer) them from an export. The
+old file stays as the copy. The run history stays too: logs and history are then kept for 365 days,
+until you change **Log retention** in Settings. To use a repaired copy later, stop the ReportFlow
+service (Windows Services), save the copy as `reportflow.toml` and start the service again.
+
 ### Build only — test without emailing {#dryrun}
 
 Each job card has a **Build only** button (it used to be called "Dry run"). It builds the full

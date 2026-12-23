@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import threading
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import openpyxl
 import pytest
 from fastapi.testclient import TestClient
+from loguru import logger
 
-from reportflow.core.config.loader import save_config
-from reportflow.core.config.models import AppConfig, SmtpConfig, TestSettings
+from reportflow.core import paths
+from reportflow.core.config.loader import load_config, save_config
+from reportflow.core.config.models import AppConfig, AppSettings, SmtpConfig, TestSettings
 from reportflow.core.ipc.contract import RunStatus
 from reportflow.core.state import RunRecord, RunTrigger
 from reportflow.service.api import ServiceState, create_app
+from reportflow.service.api import app as app_module
 
 from .inflight import queued_run
 
@@ -406,33 +413,6 @@ def test_smtp_test_requires_host(client):
     resp = c.post("/system/smtp-test", json={"host": "", "username": ""})
     assert resp.status_code == 400
     assert "host" in resp.json()["detail"].lower()
-
-
-def test_invalid_config_is_surfaced_and_backed_up(monkeypatch):
-    """A corrupt config file must be visible in /system/status, preserved as a backup,
-    and cleared once valid settings are saved."""
-    from reportflow.core import paths
-
-    paths.ensure_dirs()
-    cfg_file = paths.config_file()
-    cfg_file.write_text('config_version = 1\n[smtp]\nhost = "broken\n', encoding="utf-8")
-
-    state = ServiceState(worker_command=[sys.executable, FAKE])
-    app = create_app(state)
-    with TestClient(app) as c:
-        status = c.get("/system/status").json()
-        assert status["config_error"] is not None
-        assert "reportflow.toml" in status["config_error"]
-        assert status["job_count"] == 0  # fell back to the default config
-
-        backups = list(cfg_file.parent.glob("reportflow.toml.invalid-*"))
-        assert backups, "the broken config was not backed up"
-        assert "broken" in backups[0].read_text(encoding="utf-8")
-
-        # Saving valid settings rewrites the file and clears the error.
-        resp = c.put("/settings", json={"smtp": {"host": "smtp.x.com", "username": ""}})
-        assert resp.status_code == 200
-        assert c.get("/system/status").json()["config_error"] is None
 
 
 def test_settings_update_persists(client):
@@ -886,3 +866,417 @@ def test_nightly_maintenance_deletes_old_reports_of_jobs_that_ask(client):
     state.run_maintenance()
     assert not files["d1"].exists()  # 'daily' asked for 7 days
     assert files["d2"].exists() and files["w1"].exists() and files["w2"].exists()
+
+
+# -- a settings file that can't be read (0.17.1) -------------------------------------------------
+
+_JOBS = ["Boiler report", "Daily sales"]
+
+
+def _named_job(name: str) -> dict:
+    return {
+        "name": name,
+        "input_excel_path": r"C:\Reports\in.xlsx",
+        "sheet_names": ["Summary"],
+        "schedule_crons": ["0 6 * * *"],
+        "prod": {"to": ["boss@corp.example.com"]},
+        "test": {"to": ["dev@corp.example.com"]},
+    }
+
+
+def _settings_file() -> tuple[Path, bytes]:
+    """reportflow.toml with two scheduled jobs, as ReportFlow writes it."""
+    path = save_config(
+        AppConfig(
+            app=AppSettings(log_retention_days=365),
+            smtp=SmtpConfig(host="smtp.corp.example.com"),
+            job=[_named_job(name) for name in _JOBS],
+        )
+    )
+    return path, path.read_bytes()
+
+
+def _start(path: Path, content: bytes) -> TestClient:
+    path.write_bytes(content)
+    return TestClient(create_app(ServiceState(worker_command=[sys.executable, FAKE])))
+
+
+def _copies(path: Path) -> list[Path]:
+    return sorted(path.parent.glob("reportflow.toml.invalid-*"))
+
+
+@pytest.fixture
+def damaged():
+    """A service started on a settings file with a typical slip in it — a path typed with
+    single backslashes: (client, the file, its right content)."""
+    path, good = _settings_file()
+    with _start(path, good.replace(rb"C:\\Reports", rb"C:\Reports")) as c:
+        yield c, path, good
+
+
+def test_an_unreadable_settings_file_is_explained_and_kept(damaged):
+    c, path, good = damaged
+    status = c.get("/system/status").json()
+    assert "reportflow.toml" in status["config_error"]
+    problem = status["config_problem"]
+    line = good[: good.index(b"C:")].count(b"\n") + 1
+    assert problem["reason"].startswith(f"There is a mistake on line {line}: in a path, write")
+    assert problem["file"] == str(path) and problem["locked"] is False
+    assert problem["copy"] == str(_copies(path)[0])
+    assert _copies(path)[0].read_bytes() == path.read_bytes() != good
+    assert status["job_count"] == 0 and c.get("/jobs").json() == []
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "body"),
+    [
+        ("PUT", "/settings", {"smtp": {"host": "smtp.corp.example.com"}}),
+        ("PUT", "/email-groups", {"groups": []}),
+        ("POST", "/jobs", _named_job("New")),
+        ("POST", "/jobs/reorder", {"names": []}),
+        ("PUT", "/jobs/Daily sales", _named_job("Daily sales")),
+        ("PUT", "/jobs/Daily sales", _named_job("Renamed")),
+        ("DELETE", "/jobs/Daily sales", None),
+        ("POST", "/jobs/Daily sales/stage", {"stage": "live"}),
+        ("PUT", "/jobs/Daily sales/email-template", {"content": "Hello"}),
+        ("POST", "/jobs/Daily sales/run", None),
+        ("POST", "/jobs/Daily sales/dry-run", None),
+        ("GET", "/jobs/Daily sales", None),
+        # "The email server isn't set up yet — File → Settings → Email", they said.
+        ("POST", "/email/send-test", {"to": "me@corp.example.com", "template": "x"}),
+        ("POST", "/system/send-dev-logs", {"note": ""}),
+    ],
+)
+def test_nothing_is_saved_over_an_unreadable_settings_file(damaged, method, url, body):
+    """The app's own advice — re-save from Settings — wiped every job until 0.17.1."""
+    c, path, _good = damaged
+    before = path.read_bytes()
+    resp = c.request(method, url, json=body)
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert "can't read its settings file" in detail and "There is a mistake on line" in detail
+    assert str(path) in detail and _copies(path)[0].name in detail
+    assert path.read_bytes() == before
+
+
+def test_a_repaired_settings_file_is_picked_up_with_its_jobs(damaged):
+    c, path, good = damaged
+    path.write_bytes(good)
+    status = c.get("/system/status").json()
+    assert status["config_error"] is None and status["config_problem"] is None
+    assert status["job_count"] == 2
+    assert sorted(status["scheduled_jobs"]) == ["Boiler report#0", "Daily sales#0"]
+    assert [j["name"] for j in c.get("/jobs").json()] == _JOBS
+    # From here on it saves as usual — on top of the jobs that are back.
+    assert c.put("/settings", json={"smtp": {"host": "mail.corp.example.com"}}).status_code == 200
+    saved = load_config()
+    assert [j.name for j in saved.jobs] == _JOBS and saved.smtp.host == "mail.corp.example.com"
+    assert len(_copies(path)) == 1
+
+
+def test_looking_again_is_silent_until_the_file_changes(damaged, monkeypatch):
+    c, path, good = damaged
+    reads: list[int] = []
+    lines: list[str] = []
+    monkeypatch.setattr(app_module, "load_config", lambda: (reads.append(1), load_config())[1])
+    sink = logger.add(lambda m: lines.append(m.record["message"]), level="DEBUG")
+    try:
+        for _ in range(3):
+            c.get("/system/status")
+        assert not reads and not lines
+        path.write_bytes(good + b"\n[smtp]\n")  # corrected, but now there is another mistake
+        for _ in range(3):
+            problem = c.get("/system/status").json()["config_problem"]
+    finally:
+        logger.remove(sink)
+    assert "there twice" in problem["reason"]
+    assert len(reads) == 1 and len(lines) == 1 and "still can't be read" in lines[0]
+    assert len(_copies(path)) == 1  # the file as it was found; not one more for every attempt
+
+
+def test_a_restart_with_the_same_damaged_file_keeps_one_copy(damaged):
+    c, path, _good = damaged
+    for _ in range(2):
+        with _start(path, path.read_bytes()) as again:
+            problem = again.get("/system/status").json()["config_problem"]
+        assert problem["copy"] == str(_copies(path)[0]) and len(_copies(path)) == 1
+
+
+def test_a_settings_file_still_being_written_is_not_taken(damaged, monkeypatch):
+    """Its first half can be a valid file with fewer jobs — and would be saved like that."""
+    c, path, good = damaged
+    half = good[: good.rindex(b"[[job]]")]
+    path.write_bytes(half)
+    assert len(load_config().jobs) == 1
+    with monkeypatch.context() as m:
+        m.setattr(app_module, "time", SimpleNamespace(sleep=lambda _s: path.write_bytes(good)))
+        first = c.get("/system/status").json()
+    assert first["config_error"] is not None and first["job_count"] == 0
+    assert c.get("/system/status").json()["job_count"] == 2
+
+
+def test_a_save_that_meets_the_repair_keeps_every_job(damaged, monkeypatch):
+    """The job list must not be read while it is empty: a moment later the file is in use, and
+    saving "that list plus the new job" would wipe the jobs after all."""
+    c, path, good = damaged
+    svc = c.app.state.svc
+    save_jobs = svc.save_jobs
+
+    def repaired_just_now(jobs):
+        path.write_bytes(good)
+        svc.recheck_config()
+        save_jobs(jobs)
+
+    monkeypatch.setattr(svc, "save_jobs", repaired_just_now)
+    assert c.post("/jobs", json=_named_job("New")).status_code == 409
+    assert c.post("/jobs/reorder", json={"names": []}).status_code == 409
+    path.write_bytes(good)
+    assert c.post("/config/reload").json()["job_count"] == 2
+
+
+def test_the_service_picks_a_repaired_file_up_with_no_app_open(damaged):
+    c, path, good = damaged
+    assert "config-watch" in [t.name for t in threading.enumerate()]
+    waits = []
+
+    class RepairedMeanwhile(threading.Event):
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            if len(waits) == 2:
+                path.write_bytes(good)
+            return False
+
+    svc = c.app.state.svc
+    svc.watch_config(RepairedMeanwhile())  # returns once the file could be read
+    assert waits == [60, 60]
+    assert svc.config_error is None and [j.name for j in svc.config.jobs] == _JOBS
+
+
+@pytest.fixture
+def restored():
+    """A file of zeros, as a disk error leaves it, after its backup was copied back: Explorer keeps
+    the backup's date, and both are equally long. (client, the file, its right content)"""
+    path, good = _settings_file()
+    written = path.stat().st_mtime_ns
+    path.write_bytes(b"\0" * len(good))
+    os.utime(path, ns=(written, written))
+    with TestClient(create_app(ServiceState(worker_command=[sys.executable, FAKE]))) as c:
+        assert "no text" in c.get("/system/status").json()["config_problem"]["reason"]
+        path.write_bytes(good)
+        os.utime(path, ns=(written, written))
+        yield c, path, good
+
+
+def test_a_restored_backup_is_picked_up_whatever_its_date_says(restored):
+    c, _path, _good = restored
+
+    class OneMinute(threading.Event):
+        waits = 0
+
+        def wait(self, timeout=None):
+            self.waits += 1
+            return self.waits > 1
+
+    svc = c.app.state.svc
+    svc.watch_config(OneMinute())
+    assert svc.config_error is None and [j.name for j in svc.config.jobs] == _JOBS
+
+
+def test_start_empty_never_replaces_a_restored_backup(restored):
+    c, path, good = restored
+    refused = c.post("/config/start-empty")
+    assert refused.status_code == 409 and "nothing was changed: 2 job(s)" in refused.text
+    assert path.read_bytes() == good and len(_copies(path)) == 1
+    assert c.get("/system/status").json()["job_count"] == 2
+
+
+def test_start_empty_leaves_a_file_alone_that_is_being_saved(damaged, monkeypatch):
+    """An editor can write twice. The right file was in place, and an empty one replaced it."""
+    c, path, good = damaged
+    path.write_bytes(good + b"\n")
+    with monkeypatch.context() as m:
+        m.setattr(app_module, "time", SimpleNamespace(sleep=lambda _s: path.write_bytes(good)))
+        refused = c.post("/config/start-empty")
+    assert refused.status_code == 409 and "left it as it is" in refused.json()["detail"]
+    assert path.read_bytes() == good
+    assert c.get("/system/status").json()["job_count"] == 2
+
+
+def test_another_port_in_the_repaired_file_asks_for_one_restart(monkeypatch):
+    """Started on a damaged file the service listens on the standard port. The app looks for it
+    on the port in the file the next time it is opened, and then only said "Disconnected"."""
+    from reportflow.service import __main__ as service_main
+
+    started: list = []
+    monkeypatch.setattr(service_main, "configure_logging", lambda _name: None)
+    monkeypatch.setattr(service_main, "take_instance_lock", lambda: True)
+    monkeypatch.setattr(ServiceState, "_apply_log_level", lambda _self: None)  # keeps the sink
+    monkeypatch.setattr(service_main.uvicorn, "run", lambda app, **kw: started.append((app, kw)))
+    path = save_config(AppConfig(app=AppSettings(api_port=9123), job=[_named_job("Daily sales")]))
+    good = path.read_bytes()
+
+    assert service_main.main([]) == 0
+    assert started[0][0].state.svc.restart_needed() is None  # it listens where the file says
+
+    path.write_bytes(good.replace(rb"C:\\Reports", rb"C:\Reports"))
+    assert service_main.main([]) == 0
+    app, listening = started[1]
+    assert listening["port"] == 8787
+    with TestClient(app) as c:
+        assert c.get("/system/status").json()["restart_needed"] is None  # first things first
+        lines: list[str] = []
+        sink = logger.add(lambda m: lines.append(m.record["message"]), level="WARNING")
+        path.write_bytes(good)
+        for _ in range(2):
+            status = c.get("/system/status").json()
+        logger.remove(sink)
+    said = "The settings file names another port (9123). Restart the ReportFlow service once."
+    assert status["job_count"] == 1 and status["restart_needed"] == said
+    assert lines == [said]
+
+
+def test_the_watch_ends_with_the_service_and_is_not_needed_for_a_good_file():
+    path, good = _settings_file()
+
+    def watching() -> list[threading.Thread]:
+        return [t for t in threading.enumerate() if t.name == "config-watch"]
+
+    with _start(path, b"broken"):
+        (thread,) = watching()
+    thread.join(5)
+    assert not thread.is_alive()
+    with _start(path, good):
+        assert not watching()
+
+
+def test_a_locked_settings_file_is_read_as_soon_as_it_is_free():
+    import win32con
+    import win32file
+
+    path, _good = _settings_file()
+    lock = win32file.CreateFile(  # no sharing, as a backup or a virus scanner can open it
+        str(path), win32con.GENERIC_READ, 0, None, win32con.OPEN_EXISTING, 0, None
+    )
+    try:
+        with TestClient(create_app(ServiceState(worker_command=[sys.executable, FAKE]))) as c:
+            for _ in range(2):
+                problem = c.get("/system/status").json()["config_problem"]
+                assert problem["locked"] is True and problem["copy"] is None
+                assert problem["reason"].startswith("Another program has the file open")
+            refused = c.post("/config/start-empty")
+            assert refused.status_code == 409 and "nothing was changed" in refused.json()["detail"]
+            lock.Close()
+            assert c.get("/system/status").json()["job_count"] == 2
+    finally:
+        lock.Close()
+    assert not _copies(path)  # nothing was wrong with it
+
+
+def test_history_outlives_an_unreadable_settings_file(damaged):
+    """Its retention setting (365 days here) is unknown then: 30 days, the default, deleted
+    most of the history — for good."""
+    c, path, good = damaged
+    svc = c.app.state.svc
+    started = datetime.now() - timedelta(days=100)
+    run_dir = paths.runs_dir() / "old-run"
+    run_dir.mkdir()
+    os.utime(run_dir, (started.timestamp(),) * 2)
+    svc.run_store.upsert(
+        RunRecord(
+            run_id="old-run",
+            job_name=_JOBS[0],
+            trigger=RunTrigger.SCHEDULED,
+            status=RunStatus.SUCCESS,
+            started_at=started.isoformat(timespec="seconds"),
+        )
+    )
+    svc.run_maintenance()
+    assert run_dir.is_dir() and svc.run_store.get("old-run") is not None
+    path.write_bytes(good)
+    svc.recheck_config()
+    svc.run_maintenance()  # with the real setting
+    assert run_dir.is_dir() and svc.run_store.get("old-run") is not None
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        ("\ufeff{}".encode("utf-16"), "isn't saved as UTF-8"),
+        ("{}\n# été".encode("cp1252"), "isn't saved as UTF-8"),
+        (b"", "There is no text in the file"),
+        (b"\0" * 4096, "There is no text in the file"),
+        (b"[app]\nteams = true\n", "“teams” in [app]. Check its spelling. If a newer version"),
+        (b"[[job]]\nname = 5\nprod = 7\n", "in job “5”"),
+    ],
+    ids=["utf-16", "ansi", "empty", "zeros", "newer version", "wrong kind"],
+)
+def test_whatever_the_file_holds_the_service_starts_and_says_why(content, reason):
+    path, _good = _settings_file()
+    with _start(path, content) as c:
+        assert reason in c.get("/system/status").json()["config_problem"]["reason"]
+        assert c.put("/settings", json={"smtp": {"host": "x"}}).status_code == 409
+    assert path.read_bytes() == content
+
+
+def test_start_with_empty_settings_keeps_the_file_as_it_is_now(damaged):
+    c, path, good = damaged
+    tried = good.replace(b'"Daily sales"', b'"Daily sales')  # a repair that didn't work out
+    path.write_bytes(tried)
+    answer = c.post("/config/start-empty").json()
+    assert answer["ok"] and Path(answer["copy"]).read_bytes() == tried
+    assert len(_copies(path)) == 2  # and the file as it was found
+    status = c.get("/system/status").json()
+    assert status["config_error"] is None and status["job_count"] == 0
+    assert c.post("/jobs", json=_named_job("New")).status_code == 201
+    with _start(path, path.read_bytes()) as again:  # also after a restart
+        assert again.get("/system/status").json()["job_count"] == 1
+
+
+def test_start_with_empty_settings_keeps_the_history(damaged):
+    """How long to keep it was a setting in the old file (365 days here). With the standard 30
+    the next night deleted the rest for good — also for somebody who repairs the copy later."""
+    c, _path, _good = damaged
+    svc = c.app.state.svc
+    started = datetime.now() - timedelta(days=300)
+    svc.run_store.upsert(
+        RunRecord(
+            run_id="old-run",
+            job_name=_JOBS[0],
+            trigger=RunTrigger.SCHEDULED,
+            status=RunStatus.SUCCESS,
+            started_at=started.isoformat(timespec="seconds"),
+        )
+    )
+    assert c.post("/config/start-empty").status_code == 200
+    svc.run_maintenance()
+    assert svc.run_store.get("old-run") is not None
+    assert load_config().app.log_retention_days == 365
+
+
+def test_start_empty_changes_nothing_when_the_file_can_be_read(damaged):
+    c, path, good = damaged
+    path.write_bytes(good)  # repaired while the question was on the screen
+    for _ in range(2):
+        refused = c.post("/config/start-empty")
+        assert refused.status_code == 409 and "nothing was changed: 2 job(s)" in refused.text
+        assert path.read_bytes() == good
+    assert c.get("/system/status").json()["job_count"] == 2
+
+
+def test_without_a_copy_there_are_no_empty_settings(damaged, monkeypatch):
+    c, path, good = damaged
+    tried = good + b"\nbroken again"
+    path.write_bytes(tried)
+    write_bytes = Path.write_bytes
+
+    def disk_full(self, data):
+        if ".invalid-" in self.name:
+            write_bytes(self, data[:10])
+            raise OSError(28, "No space left on device")
+        return write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", disk_full)
+    refused = c.post("/config/start-empty")
+    assert refused.status_code == 409 and "couldn't be copied" in refused.json()["detail"]
+    assert path.read_bytes() == tried and len(_copies(path)) == 1  # no half copy either
+    assert c.get("/system/status").json()["config_problem"] is not None

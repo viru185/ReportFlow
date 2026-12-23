@@ -74,6 +74,11 @@ class ApiClient:
     def get_config(self) -> dict:
         return self._request("GET", "/config")
 
+    def start_with_empty_settings(self) -> dict:
+        """Replace a settings file the service can't read by an empty one; ``copy`` in the
+        answer is where the old one is kept (ApiError 409: nothing was changed)."""
+        return self._request("POST", "/config/start-empty")
+
     def send_dev_logs(self, note: str = "") -> dict:
         return self._request("POST", "/system/send-dev-logs", json={"note": note})
 

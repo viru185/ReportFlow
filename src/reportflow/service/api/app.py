@@ -5,13 +5,16 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, EmailStr, Field
 
@@ -56,22 +59,57 @@ class GroupInUseError(Exception):
         )
 
 
+class ConfigUnreadableError(Exception):
+    """Asked to save, or for a job, while reportflow.toml can't be read (HTTP 409)."""
+
+
+@dataclass
+class _Unreadable:
+    """reportflow.toml as it was when it couldn't be read."""
+
+    error: ConfigError
+    stamp: tuple[int, int] | None  # its time and size: unchanged = no need to look again
+    copy: Path | None = None  # where the file is kept as it was
+
+
+def _stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+def _content(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
 class ServiceState:
     """Holds the reloadable config plus the run store, launcher, and scheduler."""
 
     def __init__(self, worker_command: list[str] | None = None) -> None:
         seed_data_files()
-        self.config_error: str | None = None
+        self._lock = threading.Lock()
+        # Set while reportflow.toml can't be read (only ever at the start; ``_use`` clears it).
+        # ``config`` is an empty default then and must not be saved: until 0.17.1 that
+        # overwrote the file, and with it every job.
+        self._unreadable: _Unreadable | None = None
+        # (host, port) this process listens on, set by the service's main().
+        self.listening: tuple[str, int] | None = None
         self.config: AppConfig = self._load_or_default()
         self.run_store = RunStore()
         self.launcher = Launcher(self.run_store, lambda: self.config, worker_command=worker_command)
         self.scheduler = SchedulerService(self.launcher, maintenance=self.run_maintenance)
-        self._lock = threading.Lock()
 
     def run_maintenance(self) -> None:
         """Purge run folders/bundles/rotated logs past the configured retention window."""
         from reportflow.core.maintenance import purge_logs
 
+        if self.config_error:
+            return  # how long to keep them is a setting in the very file that can't be read
         try:
             purge_logs(
                 self.config.app.log_retention_days,
@@ -90,55 +128,205 @@ class ServiceState:
             except Exception as e:  # noqa: BLE001
                 logger.error("Deleting old reports of '{}' failed: {}", job.name, e)
 
+    # -- a settings file that can't be read ---------------------------------------
+
+    @property
+    def config_error(self) -> str | None:
+        """Why reportflow.toml can't be read (the technical text), or None."""
+        return str(self._unreadable.error) if self._unreadable else None
+
+    def config_problem(self) -> dict[str, Any] | None:
+        """The same for the dashboard: in plain words, and where the file and its copy are."""
+        problem = self._unreadable
+        if problem is None:
+            return None
+        return {
+            "reason": problem.error.reason,
+            "locked": problem.error.locked,
+            "file": str(paths.config_file()),
+            "copy": str(problem.copy) if problem.copy else None,
+        }
+
+    def require_config(self) -> None:
+        """Raise :class:`ConfigUnreadableError` while the settings file can't be read. Before
+        reading the job list too: it is empty then, and could be the real one a moment later."""
+        problem = self._unreadable
+        if problem is None:
+            return
+        kept = f" A copy is kept next to it as {problem.copy.name}." if problem.copy else ""
+        raise ConfigUnreadableError(
+            "ReportFlow can't read its settings file, so no jobs are loaded and nothing can be "
+            f"run, saved or emailed. {problem.error.reason} The file: {paths.config_file()}.{kept}"
+        )
+
     def _load_or_default(self) -> AppConfig:
+        stamp = _stamp(paths.config_file())
         try:
-            config = load_config()
-            self.config_error = None
-            return config
+            return load_config()
         except ConfigError as e:
-            logger.error("Config invalid at startup; API stays up, scheduling disabled: {}", e)
-            self.config_error = str(e)
-            self._backup_invalid_config()
+            logger.error(
+                "The settings file can't be read: no jobs are loaded and nothing runs until it "
+                "can. {}",
+                e,
+            )
+            self._unreadable = _Unreadable(e, stamp, self._keep_copy())
             from reportflow.core.config.defaults import default_config
 
             return default_config()
 
     @staticmethod
-    def _backup_invalid_config() -> None:
-        """Preserve the broken file — a later Settings save would silently overwrite it."""
+    def _keep_copy() -> Path | None:
+        """Keep the unreadable file as it is, next to itself, and return the copy. Only once: a
+        later start finds the same content in the copy it made before."""
         src = paths.config_file()
-        if not src.exists():
-            return
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup = src.with_name(f"{src.name}.invalid-{stamp}")
+        data = _content(src)
+        if data is None:
+            return None  # locked or gone: the error itself says so
+        for old in src.parent.glob(f"{src.name}.invalid-*"):
+            if _content(old) == data:
+                return old
+        name = f"{src.name}.invalid-{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        copy, n = src.with_name(name), 1
+        while _stamp(copy) is not None:  # never over an earlier copy
+            n += 1
+            copy = src.with_name(f"{name}-{n}")
         try:
-            backup.write_bytes(src.read_bytes())
-            logger.warning("Backed up the invalid config to {}", backup)
+            copy.write_bytes(data)
         except OSError as e:
-            logger.error("Could not back up the invalid config: {}", e)
+            logger.error("Could not keep a copy of the settings file: {}", e)
+            with suppress(OSError):
+                copy.unlink(missing_ok=True)  # half a copy is no copy
+            return None
+        logger.warning("Kept a copy of the settings file as {}", copy)
+        return copy
+
+    def _use(self, config: AppConfig) -> None:
+        # In this order: whoever sees no problem (without the lock) must see the jobs too.
+        self.config = config
+        self._unreadable = None
+        self.scheduler.rebuild(config)
+
+    def restart_needed(self) -> str | None:
+        """The one setting a running service can't take up is the port it listens on. Started on
+        a file it couldn't read it listens on the standard one, and once the file is repaired
+        the app looks for it on the port in the file, the next time the app is opened."""
+        app = self.config.app
+        if self.listening is None or self.listening == (app.api_host, app.api_port):
+            return None
+        if app.api_port != self.listening[1]:
+            other = f"port ({app.api_port})"
+        else:
+            other = f"address ({app.api_host})"
+        return f"The settings file names another {other}. Restart the ReportFlow service once."
+
+    def recheck_config(self, *, always: bool = False) -> None:
+        """While the settings file can't be read: was it repaired meanwhile? The app's status
+        call asks every 4 s, so the file is only read again once its time or size changed — or
+        when it couldn't even be opened. ``always``: whatever its time and size say, because a
+        backup copied back keeps its date and can be as long as the damaged file."""
+        if self._unreadable is None:
+            return
+        with self._lock:
+            repaired = self._read_again(always)
+        if repaired:
+            self._apply_log_level()
+
+    def _read_again(self, always: bool) -> bool:
+        """(Holding the lock.) True when the file could be read and its jobs are in use."""
+        problem = self._unreadable
+        if problem is None:
+            return False
+        path = paths.config_file()
+        stamp = _stamp(path)
+        if stamp != problem.stamp:
+            time.sleep(0.25)  # its editor may not be done, and half a file can look complete
+        elif not always and not problem.error.locked:
+            return False
+        try:
+            config = load_config()
+        except ConfigError as e:
+            if _stamp(path) == stamp:
+                if str(e) != str(problem.error):
+                    logger.error("The settings file still can't be read: {}", e)
+                problem.error, problem.stamp = e, stamp
+                problem.copy = problem.copy or self._keep_copy()
+            return False
+        if _stamp(path) != stamp:
+            return False  # still being written: the next call sees the rest
+        self._use(config)
+        logger.info("The settings file can be read again: {} job(s) loaded", len(config.jobs))
+        if restart := self.restart_needed():
+            logger.warning("{}", restart)
+        return True
+
+    def watch_config(self, stopping: threading.Event) -> None:
+        """Pick up a repaired settings file without the app: nobody may have it open on the
+        server. Ends once the file could be read."""
+        while (problem := self._unreadable) is not None:
+            if stopping.wait(5 if problem.error.locked else 60):
+                return
+            try:
+                self.recheck_config(always=True)
+            except Exception as e:  # noqa: BLE001 — look again in a minute, whatever it was
+                logger.error("Could not check the settings file: {}", e)
+
+    def start_empty(self) -> Path | None:
+        """The way out when the settings file can't be repaired: an empty one takes its place.
+        Returns the copy of the old file. Nothing is changed (ValueError) without a copy, or
+        when the file can be read after all."""
+        self.recheck_config(always=True)  # it may just have been repaired
+        with self._lock:
+            problem = self._unreadable
+            if problem is None:
+                raise ValueError(
+                    "ReportFlow can read its settings file, so nothing was changed: "
+                    f"{len(self.config.jobs)} job(s) are loaded."
+                )
+            src = paths.config_file()
+            copy = self._keep_copy()
+            if copy is None and _stamp(src) is not None:
+                raise ValueError(
+                    f"The settings file couldn't be copied, so nothing was changed: {src}. Close "
+                    "any program that has it open and try again."
+                )
+            if _stamp(src) != problem.stamp:
+                raise ValueError(  # not the file that was just found unreadable: maybe a right one
+                    "The settings file was changed at this very moment, so ReportFlow left it as "
+                    "it is. Try again in a few seconds."
+                )
+            from reportflow.core.config.defaults import default_config
+
+            config = default_config()
+            # Not the standard 30 days: the next clean-up would delete the history and logs that
+            # were set to be kept longer, for good. A year is the most that Settings offers.
+            config.app.log_retention_days = 365
+            save_config(config)
+            self._use(config)
+            copy = copy or problem.copy  # the file was moved away: the copy from the start
+            logger.warning("Started with empty settings. The old settings file: {}", copy)
+        self._apply_log_level()
+        return copy
 
     def reload(self) -> None:
         with self._lock:
-            self.config = load_config()
-            self.config_error = None
-            self.scheduler.rebuild(self.config)
+            self._use(load_config())
 
     def save_jobs(self, jobs: list[JobConfig]) -> None:
         """Validate (uniqueness), persist, and re-schedule with the new job list."""
         with self._lock:
+            self.require_config()
             data = self.config.model_dump(mode="python", by_alias=True)
             data["job"] = [j.model_dump(mode="python", by_alias=True) for j in jobs]
             new_config = AppConfig.model_validate(data)
             save_config(new_config)
-            self.config = new_config
-            self.config_error = None
-            self.scheduler.rebuild(new_config)
+            self._use(new_config)
 
     def save_email_groups(self, groups: list[dict[str, Any]]) -> None:
         """Replace Settings → Email groups. A group with ``renamed_from`` keeps every job
         that used the old name pointing at it; deleting a group still in use is refused
         (:class:`GroupInUseError`) rather than silently emptying a job's To."""
         with self._lock:
+            self.require_config()
             renames = {
                 str(g["renamed_from"]).strip().casefold(): str(g["name"]).strip()
                 for g in groups
@@ -169,9 +357,7 @@ class ServiceState:
                         ]
             new_config = AppConfig.model_validate(data)
             save_config(new_config)
-            self.config = new_config
-            self.config_error = None
-            self.scheduler.rebuild(new_config)
+            self._use(new_config)
 
     def save_settings(self, sections: dict[str, Any]) -> None:
         """Merge the given non-job sections (app/smtp/ui/email/test) into the config,
@@ -181,14 +367,13 @@ class ServiceState:
         if unknown:
             raise ValueError(f"unknown settings section(s): {sorted(unknown)}")
         with self._lock:
+            self.require_config()
             data = self.config.model_dump(mode="python", by_alias=True)
             for key, value in sections.items():
                 data[key] = value
             new_config = AppConfig.model_validate(data)
             save_config(new_config)
-            self.config = new_config
-            self.config_error = None
-            self.scheduler.rebuild(new_config)
+            self._use(new_config)
         self._apply_log_level()
 
     def _apply_log_level(self) -> None:
@@ -309,10 +494,16 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
         st.scheduler.rebuild(st.config)
         # Catch-up sweep in a worker thread so a big backlog can't delay startup.
         threading.Thread(target=st.run_maintenance, name="startup-maintenance", daemon=True).start()
+        stopping = threading.Event()
+        if st.config_error:
+            threading.Thread(
+                target=st.watch_config, args=(stopping,), name="config-watch", daemon=True
+            ).start()
         logger.info("Service started (version {})", __version__)
         try:
             yield
         finally:
+            stopping.set()
             st.scheduler.shutdown()
             # In-flight runs are ended and recorded as interrupted (their Excel closed)
             # rather than left "running" forever; anything a hard stop still cuts off is
@@ -326,9 +517,14 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
     def svc() -> ServiceState:
         return app.state.svc
 
+    @app.exception_handler(ConfigUnreadableError)
+    def config_unreadable(_request: Request, exc: ConfigUnreadableError) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     def _require_job(name: str) -> JobConfig:
         job = svc().config.job(name)
         if job is None:
+            svc().require_config()  # then no job is known: "unknown job" would mislead
             raise HTTPException(status_code=404, detail=f"unknown job: {name}")
         return job
 
@@ -378,6 +574,7 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
 
     @app.get("/system/status")
     def system_status() -> dict[str, Any]:
+        svc().recheck_config()
         username = os.environ.get("USERNAME", "")
         return {
             "version": __version__,
@@ -386,6 +583,8 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
             "scheduled_jobs": svc().scheduler.scheduled_job_names(),
             "job_count": len(svc().config.jobs),
             "config_error": svc().config_error,
+            "config_problem": svc().config_problem(),  # 0.17.1: the same in plain words
+            "restart_needed": svc().restart_needed(),  # 0.17.1: another port, in plain words
             # The Windows identity the service (and thus its Excel workers) runs as. A name
             # ending in "$" is the machine account (LocalSystem), under which VSTO add-ins
             # like PI DataLink cannot load — the UI warns about this.
@@ -467,6 +666,8 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
         logger.info("API: email groups update ({} group(s))", len(update.groups))
         try:
             svc().save_email_groups([g.model_dump() for g in update.groups])
+        except ConfigUnreadableError:
+            raise
         except GroupInUseError as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001 — validation / write error -> 400
@@ -485,6 +686,21 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(e)) from e
         return {"ok": True, "job_count": len(svc().config.jobs)}
 
+    @app.post("/config/start-empty")
+    def start_empty() -> dict[str, Any]:
+        """Dashboard → Start with empty settings…, when the settings file can't be repaired."""
+        logger.warning("API: start with empty settings requested")
+        try:
+            copy = svc().start_empty()
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
+        except OSError as e:
+            raise HTTPException(
+                status_code=400,
+                detail=f"The new settings file couldn't be written, so nothing was changed: {e}",
+            ) from e
+        return {"ok": True, "copy": str(copy) if copy else None}
+
     @app.put("/settings")
     def update_settings(update: SettingsUpdate) -> dict[str, Any]:
         sections = {k: v for k, v in update.model_dump().items() if v is not None}
@@ -493,6 +709,8 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="no settings sections provided")
         try:
             svc().save_settings(sections)
+        except ConfigUnreadableError:
+            raise
         except Exception as e:  # noqa: BLE001 — validation / write error -> 400
             raise HTTPException(status_code=400, detail=str(e)) from e
         return {"ok": True, "sections": sorted(sections)}
@@ -567,6 +785,7 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
     @app.post("/jobs", status_code=201)
     def create_job(job: JobConfig) -> dict[str, Any]:
         logger.info("API: create job {!r}", job.name)
+        svc().require_config()
         if svc().config.job(job.name) is not None:
             raise HTTPException(status_code=409, detail=f"job already exists: {job.name}")
         _refuse_bad_rules(job.schedule_crons)
@@ -578,6 +797,7 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
     def reorder_jobs(order: JobOrder) -> dict[str, Any]:
         """Save the dashboard's order (dragged cards). ``names`` must name every job once —
         a job added or removed meanwhile (another window) gets 409, and the UI reloads."""
+        svc().require_config()
         jobs = svc().config.jobs
         by_key = {j.name.casefold(): j for j in jobs}
         keys = [n.casefold() for n in order.names]
@@ -808,6 +1028,7 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
     def email_send_test(req: SendTestEmailRequest) -> dict[str, Any]:
         from reportflow.core.email.sender import send_template_test
 
+        svc().require_config()  # else: "the email server isn't set up yet — File → Settings"
         try:
             send_template_test(
                 svc().config,
@@ -838,6 +1059,7 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
     @app.post("/system/send-dev-logs")
     def send_dev_logs(req: DevBundleRequest | None = None) -> dict[str, Any]:
         st = svc()
+        st.require_config()  # the email server is a setting in that file
         if not st.config.test.developer_bundle_recipients:
             raise HTTPException(status_code=400, detail="no developer_bundle_recipients configured")
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -875,5 +1097,7 @@ def _refuse_bad_rules(crons: list[str]) -> None:
 def _save_jobs_or_400(state: ServiceState, jobs: list[JobConfig]) -> None:
     try:
         state.save_jobs(jobs)
+    except ConfigUnreadableError:
+        raise
     except Exception as e:  # noqa: BLE001 — validation / write error -> 400
         raise HTTPException(status_code=400, detail=str(e)) from e

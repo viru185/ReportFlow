@@ -113,6 +113,14 @@ def live_service(monkeypatch):
         listener.close()
 
 
+def test_starting_with_empty_settings_is_refused_while_the_file_can_be_read(live_service):
+    client, state, _started = live_service
+    client.create_job(_job("Boiler"))
+    with pytest.raises(ApiError, match="nothing was changed") as refused:
+        client.start_with_empty_settings()
+    assert refused.value.status_code == 409 and state.config.job("Boiler") is not None
+
+
 def _job(name: str) -> dict:
     job = JobConfig.model_validate(
         {

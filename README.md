@@ -734,6 +734,11 @@ stage = "live"                            # "testing" (default) emails testers; 
   to  = ["dev-team@corp.example.com"]
 ```
 
+Save it as UTF-8. If the service can't read the file when it starts, it loads no jobs, refuses
+every save (409, so nothing overwrites the jobs), keeps one copy as `reportflow.toml.invalid-<date>`
+and tells the dashboard why. Once the file is repaired it is picked up without a restart (only
+another `api_port` / `api_host` needs one; the app then says so).
+
 The SMTP password is provisioned from the app (**File → Settings**), which stores it via
 machine-scope DPAPI. Dev-environment alternative:
 
@@ -747,9 +752,10 @@ Bound to `127.0.0.1` only.
 
 | Method & path | Purpose |
 |---|---|
-| `GET /health` · `GET /system/status` | Liveness and runtime status. |
+| `GET /health` · `GET /system/status` | Liveness and runtime status (`config_problem`: why `reportflow.toml` can't be read, `restart_needed`: it names another port; both in plain words). |
 | `GET /config` | Sanitized config snapshot (no secrets). |
 | `POST /config/reload` | Reload config from disk and re-schedule. |
+| `POST /config/start-empty` | Replace a `reportflow.toml` that can't be read by an empty one (log retention 365 days); the old one stays as a copy (409 when it can be read, or can't be copied). |
 | `PUT /settings` | Update app/smtp/ui/email/test sections (jobs untouched). |
 | `GET/POST/DELETE /system/smtp-password` | Status / store / clear the DPAPI SMTP password. |
 | `GET /system/logs?process=&tail=` | Tail the Service/Worker/UI rolling log. |

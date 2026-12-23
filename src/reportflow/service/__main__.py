@@ -72,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
         reconfigure("service", level="DEBUG")
     host = state.config.app.api_host
     port = state.config.app.api_port
+    state.listening = (host, port)
 
     app = create_app(state)
     logger.info("Starting ReportFlow service API on http://{}:{}", host, port)

@@ -16,7 +16,7 @@ from typing import Any
 
 from loguru import logger
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QKeyEvent, QKeySequence, QMouseEvent
+from PySide6.QtGui import QAction, QCloseEvent, QKeyEvent, QKeySequence, QMouseEvent
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -52,6 +52,12 @@ from reportflow.ui.style import (
 from reportflow.ui.updater import UpdateInfo, check_latest
 from reportflow.ui.windows import whats_new_dialog
 from reportflow.ui.windows.about_dialog import AboutDialog
+from reportflow.ui.windows.config_problem import (
+    NOT_NOW,
+    STATUS_TEXT,
+    confirm_start_empty,
+    problem_card,
+)
 from reportflow.ui.windows.help_dialog import HelpDialog
 from reportflow.ui.windows.job_editor import JobEditorDialog
 from reportflow.ui.windows.log_view import RunHistoryDialog
@@ -139,6 +145,8 @@ class MainWindow(QMainWindow):
         # (a card's ⋯ menu) is open — rebuilding destroys the menu under the cursor.
         self._cards_signature: str | None = None
         self._refresh_pending = False
+        # Why the service can't read its settings file (see config_problem.py), or None.
+        self._config_problem: dict[str, Any] | None = None
         self._job_count = 0
         self.setWindowTitle(about.NAME)
         self.resize(920, 620)
@@ -166,7 +174,7 @@ class MainWindow(QMainWindow):
 
         # File — job actions, tidy Import/Export submenus, settings, exit.
         file_menu = bar.addMenu("&File")
-        file_menu.addAction("New Job…", self._new_job)
+        new_job = file_menu.addAction("New Job…", self._new_job)
         file_menu.addAction("Refresh", self.refresh)
         file_menu.addSeparator()
         import_menu = file_menu.addMenu("Import")
@@ -179,6 +187,7 @@ class MainWindow(QMainWindow):
         file_menu.addAction("Settings…", self._open_settings)
         file_menu.addSeparator()
         file_menu.addAction("Exit", self.close)
+        file_menu.setToolTipsVisible(True)
 
         # Logs — everything diagnostics-related in one place.
         logs_menu = bar.addMenu("&Logs")
@@ -191,12 +200,20 @@ class MainWindow(QMainWindow):
         logs_menu.setToolTipsVisible(True)
         logs_menu.addSeparator()
         logs_menu.addAction("Export logs to zip…", self._export_logs)
-        logs_menu.addAction("Send logs to support…", self._send_support_logs)
+        send_logs = logs_menu.addAction("Send logs to support…", self._send_support_logs)
         logs_menu.addSeparator()
-        logs_menu.addAction("Delete old logs…", self._purge_old_logs)
+        old_logs = logs_menu.addAction("Delete old logs…", self._purge_old_logs)
         logs_menu.addAction("Delete ALL logs…", self._purge_all_logs)
         logs_menu.addSeparator()
         logs_menu.addAction("Open data folder", self._open_data_folder)
+        # What reads the settings (which email server? how old is an old log?) or saves to them.
+        self._needs_config: list[QAction] = [
+            new_job,
+            import_menu.menuAction(),
+            export_menu.menuAction(),
+            send_logs,
+            old_logs,
+        ]
 
         help_menu = bar.addMenu("&Help")
         help_guide = help_menu.addAction("Help guide", self._open_help)
@@ -331,14 +348,14 @@ class MainWindow(QMainWindow):
         self.card_active[1].setText(str(len(status.get("active_runs", []))))
         self.card_failures[1].setText(str(failures))
 
-        config_error = status.get("config_error")
-        if config_error:
-            message = (
-                "⚠ The configuration file is invalid — jobs are NOT loaded until it is "
-                f"fixed or re-saved from Settings. ({config_error})"
-            )
-            self.statusBar().showMessage(message)
-            self.conn_label.setToolTip(message)
+        self._config_problem = status.get("config_problem")
+        self._enable_config_actions(self._config_problem is None)
+        if self._config_problem:
+            self.statusBar().showMessage(STATUS_TEXT)
+            self.conn_label.setToolTip(STATUS_TEXT)
+        elif status.get("restart_needed"):
+            self.statusBar().showMessage(f"⚠ {status['restart_needed']}")
+            self.conn_label.setToolTip(str(status["restart_needed"]))
         else:
             self.statusBar().showMessage(
                 f"Connected · v{status.get('version')} · "
@@ -356,11 +373,36 @@ class MainWindow(QMainWindow):
         # dashboard isn't torn down and rebuilt every 4 s for nothing.
         running = any((j.get("last_status") or "") == "running" for j in jobs)
         clock = datetime.now().strftime("%Y%m%d%H%M%S" if running else "%Y%m%d%H%M")
-        signature = repr((clock, jobs))
+        signature = repr(self._config_problem or (clock, jobs))
         if signature == self._cards_signature:
             return
         self._cards_signature = signature
         self._populate(jobs)
+
+    def _enable_config_actions(self, readable: bool) -> None:
+        """Grey out what needs the settings file while the service can't read it, and say why."""
+        items: list[QWidget | QAction] = [self.new_btn, *self._needs_config]
+        for item in items:
+            item.setEnabled(readable)
+            item.setToolTip("" if readable else NOT_NOW)
+
+    def _start_empty(self) -> None:
+        if self._config_problem is None or not confirm_start_empty(self, self._config_problem):
+            return
+        try:
+            copy = self._api.start_with_empty_settings().get("copy")
+        except ApiError as e:
+            toast(self, str(e), "error")
+        else:
+            logger.info("Started with empty settings; the old file is kept as {}", copy)
+            kept = f" The old file is kept as {Path(copy).name}." if copy else ""
+            toast(
+                self,
+                f"ReportFlow has empty settings now.{kept}",
+                "success",
+                action=("Show in folder", lambda: reveal(copy)) if copy else None,
+            )
+        self.refresh()
 
     def _on_card_menu_closed(self) -> None:
         if self._refresh_pending:
@@ -418,6 +460,10 @@ class MainWindow(QMainWindow):
             if widget is not None:
                 widget.deleteLater()
 
+        if self._config_problem:
+            card = problem_card(self._config_problem, self._start_empty)
+            self.jobs_layout.insertWidget(0, card)
+            return
         if not jobs:
             empty = QLabel("No jobs yet — click “+ New Job” to create your first report job.")
             empty.setProperty("muted", True)

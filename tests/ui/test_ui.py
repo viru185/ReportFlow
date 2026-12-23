@@ -27,7 +27,28 @@ class FakeApi:
         if not self._connected:
             raise ApiError("service not reachable")
 
-    config_error = None
+    config_error = None  # why the service can't read its settings file
+    config_locked = False
+    restart_needed = None  # the settings file names another port than the service listens on
+    config_file = r"C:\ProgramData\ReportFlow\config\reportflow.toml"
+    started_empty = 0
+
+    def _config_problem(self):
+        if self.config_error is None:
+            return None
+        copy = None if self.config_locked else f"{self.config_file}.invalid-20261223_060000"
+        return {
+            "reason": self.config_error,
+            "locked": self.config_locked,
+            "file": self.config_file,
+            "copy": copy,
+        }
+
+    def start_with_empty_settings(self):
+        self.started_empty += 1
+        copy = self._config_problem()["copy"]
+        self.config_error = None
+        return {"ok": True, "copy": copy}
 
     def system_status(self, *, quiet=False):
         self._check()
@@ -36,6 +57,8 @@ class FakeApi:
             "active_runs": ["r1"],
             "scheduled_jobs": ["a#0", "a#1"],
             "config_error": self.config_error,
+            "config_problem": self._config_problem(),
+            "restart_needed": self.restart_needed,
             "service_account": "WORKGROUP\\HOST$" if self._is_system else "CORP\\pi_reports",
             "service_account_is_system": self._is_system,
         }
@@ -466,18 +489,6 @@ def test_main_window_disconnected_state(qtbot):
     win = MainWindow(FakeApi(connected=False))
     qtbot.addWidget(win)
     assert "not reachable" in win.conn_label.text()
-
-
-def test_main_window_surfaces_config_error(qtbot):
-    from reportflow.ui.windows.main_window import MainWindow
-
-    api = FakeApi(jobs=[])
-    api.config_error = "could not parse reportflow.toml: Illegal character"
-    win = MainWindow(api)
-    qtbot.addWidget(win)
-
-    assert "configuration file is invalid" in win.statusBar().currentMessage()
-    assert "Illegal character" in win.conn_label.toolTip()
 
 
 def _card_frames(win):
@@ -2450,3 +2461,206 @@ def test_the_guide_is_in_plain_sight(qtbot, monkeypatch):
     settings.settings_tabs.setCurrentIndex(2)  # Service account
     settings.tab_help.click()
     assert opened == [None, "email", "pidatalink"]
+
+
+# -- a settings file the service can't read (0.17.1) ---------------------------------------------
+
+_WRONG = "There is a mistake on line 48: a closing quote is missing."
+_COPY = "reportflow.toml.invalid-20261223_060000"
+_NEEDS_THE_FILE = {"New Job…", "Import", "Export", "Send logs to support…", "Delete old logs…"}
+
+
+def _dashboard_text(win) -> str:
+    from PySide6.QtWidgets import QLabel
+
+    win.jobs_container.layout().activate()
+    labels = win.jobs_container.findChildren(QLabel)
+    return "\n".join(w.text() for w in labels if w.parent() is not None)
+
+
+def _menu_actions(win) -> dict:
+    """The menu bar's entries by name. (Not through ``QAction.menu()``: PySide would own the
+    menu then, and delete it with the last reference.)"""
+    from PySide6.QtWidgets import QMenu
+
+    menus = [m for m in win.menuBar().findChildren(QMenu) if m.title() in ("&File", "&Logs")]
+    assert len(menus) == 2
+    return {a.text(): a for menu in menus for a in menu.actions() if a.text()}
+
+
+def test_an_unreadable_settings_file_is_explained_where_the_jobs_were(qtbot):
+    from reportflow.ui.windows.main_window import MainWindow
+
+    api = FakeApi(jobs=[])
+    api.config_error = _WRONG
+    win = MainWindow(api)
+    qtbot.addWidget(win)
+
+    text = _dashboard_text(win)
+    for part in (_WRONG, api.config_file, rf"C:\ProgramData\ReportFlow\config\{_COPY}"):
+        assert part in text
+    assert "No jobs are loaded and nothing runs until it can" in text
+    assert "No jobs yet" not in text  # and nobody is told to click + New Job
+    assert "can't read its settings file" in win.statusBar().currentMessage()
+    everywhere = text + win.statusBar().currentMessage() + win.conn_label.toolTip()
+    assert "re-save" not in everywhere  # that advice wiped every job until 0.17.1
+
+    # What can't work is greyed out and says why; the rest stays.
+    assert not win.new_btn.isEnabled()
+    actions = _menu_actions(win)
+    assert {name for name, a in actions.items() if not a.isEnabled()} == _NEEDS_THE_FILE
+    for item in (win.new_btn, *(actions[name] for name in _NEEDS_THE_FILE)):
+        assert "can't read its settings file" in item.toolTip()
+
+    # Repaired: the jobs are back, and so is everything that was greyed out.
+    api.config_error = None
+    api._jobs = [_sample_job_dict()]
+    win.refresh()
+    assert len(win._cards()) == 1 and win.statusBar().currentMessage().startswith("Connected")
+    assert win.new_btn.isEnabled() and not win.new_btn.toolTip()
+    assert all(a.isEnabled() for a in _menu_actions(win).values())
+
+
+def _problem_button(win, text: str):
+    from PySide6.QtWidgets import QPushButton
+
+    found = [b for b in win.jobs_container.findChildren(QPushButton) if b.text() == text]
+    return found[-1] if found else None
+
+
+def test_open_folder_shows_the_settings_file(qtbot, monkeypatch):
+    from reportflow.ui.windows import config_problem
+    from reportflow.ui.windows.main_window import MainWindow
+
+    shown = []
+    monkeypatch.setattr(config_problem, "reveal", shown.append)
+    api = FakeApi(jobs=[])
+    api.config_error = _WRONG
+    win = MainWindow(api)
+    qtbot.addWidget(win)
+    _problem_button(win, "Open folder").click()
+    assert shown == [api.config_file]
+
+
+def test_start_with_empty_settings_asks_first_and_names_the_copy(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from reportflow.ui.feedback import toasts
+    from reportflow.ui.windows.main_window import MainWindow
+
+    api = FakeApi(jobs=[])
+    api.config_error = _WRONG
+    win = MainWindow(api)
+    qtbot.addWidget(win)
+    questions = []
+    answer = "Cancel"
+
+    def fake_exec(box):
+        questions.append(f"{box.text()} {box.informativeText()}")
+        assert box.defaultButton().text() == "Cancel"
+        box._clicked = next(b for b in box.buttons() if b.text() == answer)
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: box._clicked)
+
+    _problem_button(win, "Start with empty settings…").click()
+    assert "All jobs, the email server" in questions[0]
+    assert r"C:\ProgramData\ReportFlow\config" in questions[0]
+    assert api.started_empty == 0 and not toasts(win)
+
+    answer = "Start with empty settings"
+    _problem_button(win, "Start with empty settings…").click()
+    assert api.started_empty == 1
+    assert any(_COPY in t for t in toasts(win))
+    assert "No jobs yet" in _dashboard_text(win) and win.new_btn.isEnabled()
+
+
+def test_start_with_empty_settings_shows_why_it_was_refused(qtbot, monkeypatch):
+    from reportflow.ui.feedback import toasts
+    from reportflow.ui.windows import main_window
+
+    api = FakeApi(jobs=[])
+    api.config_error = _WRONG
+    win = main_window.MainWindow(api)
+    qtbot.addWidget(win)
+
+    def repaired_meanwhile():
+        api.config_error = None
+        api._jobs = [_sample_job_dict()]
+        raise ApiError("ReportFlow can read its settings file, so nothing was changed.", 409)
+
+    monkeypatch.setattr(api, "start_with_empty_settings", repaired_meanwhile)
+    monkeypatch.setattr(main_window, "confirm_start_empty", lambda *_: True)
+    _problem_button(win, "Start with empty settings…").click()
+    assert any("so nothing was changed" in t for t in toasts(win))
+    assert len(win._cards()) == 1
+
+
+def test_a_locked_settings_file_only_needs_time(qtbot):
+    from reportflow.ui.windows.main_window import MainWindow
+
+    api = FakeApi(jobs=[])
+    api.config_error, api.config_locked = "Another program has the file open.", True
+    win = MainWindow(api)
+    qtbot.addWidget(win)
+    text = _dashboard_text(win)
+    assert "tries again every few seconds" in text and "correct it in Notepad" not in text
+    assert "Kept copy" not in text
+    assert _problem_button(win, "Start with empty settings…") is None
+    assert _problem_button(win, "Open folder") is not None
+
+
+def test_another_port_in_the_settings_file_is_said_in_the_status_bar(qtbot):
+    from reportflow.ui.windows.main_window import MainWindow
+
+    said = "The settings file names another port (9123). Restart the ReportFlow service once."
+    api = FakeApi(jobs=[_sample_job_dict()])
+    api.config_error, api.restart_needed = _WRONG, None
+    win = MainWindow(api)
+    qtbot.addWidget(win)
+    api.config_error, api.restart_needed = None, said  # repaired
+    win.refresh()
+    assert win.statusBar().currentMessage() == f"⚠ {said}" and win.conn_label.toolTip() == said
+    assert len(win._cards()) == 1 and win.new_btn.isEnabled()  # everything works meanwhile
+    api.restart_needed = None
+    win.refresh()
+    assert win.statusBar().currentMessage().startswith("Connected") and not win.conn_label.toolTip()
+
+
+def test_settings_are_not_saved_over_a_file_that_cannot_be_read(qtbot):
+    from reportflow.ui.windows.settings_dialog import SettingsDialog
+
+    api = FakeApi()
+    api.config_error = _WRONG
+    dlg = SettingsDialog(api)
+    qtbot.addWidget(dlg)
+    save = dlg._save_button_widget
+    assert not dlg.config_notice.isHidden() and not save.isEnabled()
+    assert "can't read its settings file" in save.toolTip()
+    # Repaired while the window is open: it still shows standard values, not the settings.
+    api.config_error = None
+    save.click()
+    dlg.save_shortcut.activated.emit()
+    assert api.saved_settings is None
+
+    again = SettingsDialog(api)
+    qtbot.addWidget(again)
+    assert again.config_notice.isHidden() and again._save_button_widget.isEnabled()
+    again._save_button_widget.click()
+    assert api.saved_settings is not None
+
+
+def test_settings_ask_for_the_state_of_the_file_before_the_settings(qtbot, monkeypatch):
+    """The status call makes the service take a repaired file up. Asked the other way round,
+    the window held standard values with Save enabled."""
+    from reportflow.ui.windows.settings_dialog import SettingsDialog
+
+    api = FakeApi()
+    calls = []
+    for name in ("system_status", "get_config"):
+        real = getattr(api, name)
+        monkeypatch.setattr(
+            api, name, lambda *a, _n=name, _r=real, **k: (calls.append(_n), _r(*a, **k))[1]
+        )
+    qtbot.addWidget(SettingsDialog(api))
+    assert calls[:2] == ["system_status", "get_config"]

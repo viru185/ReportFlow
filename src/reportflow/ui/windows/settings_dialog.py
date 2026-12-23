@@ -40,6 +40,7 @@ from reportflow.ui.kit import Button, ListWidget, SpinBox, WrapLabel, set_varian
 from reportflow.ui.recipient_field import RecipientField, RecipientSet
 from reportflow.ui.suggestions import jobs_using_group, known_addresses
 from reportflow.ui.widgets import scroll_page, space_layout
+from reportflow.ui.windows.config_problem import NOT_NOW
 
 # After an account change the service exits and Windows starts it again under the new
 # logon; wait this long for it to answer as that account before telling the user.
@@ -80,17 +81,31 @@ class SettingsDialog(FormDialog):
         self.setWindowTitle("Settings")
         self.setMinimumWidth(620)
         self.resize(800, 680)
+        self._config_unreadable = False
         self._build()
         self._load()
         if focus_service_account:
             self.settings_tabs.setCurrentIndex(2)
             self.account_user.setFocus()
         self.finish_form(self._save_button_widget)
+        if self._config_unreadable:
+            # For as long as this window is open: once the file is repaired, saving the
+            # standard values shown here would replace the real settings.
+            self.config_notice.show()
+            self._save_button_widget.setEnabled(False)
+            self._save_button_widget.setToolTip(NOT_NOW)
 
     # -- construction ------------------------------------------------------------
 
     def _build(self) -> None:
         layout = QVBoxLayout(self)
+        self.config_notice = WrapLabel(
+            "ReportFlow can't read its settings file. These are standard values, not your "
+            "settings, and nothing can be saved here. The dashboard says what to do."
+        )
+        self.config_notice.setProperty("banner", "danger")
+        self.config_notice.hide()
+        layout.addWidget(self.config_notice)
 
         # SMTP
         smtp_box = QGroupBox("Email server (SMTP)")
@@ -532,6 +547,9 @@ class SettingsDialog(FormDialog):
 
     def _load(self) -> None:
         try:
+            # Asked first: this call also makes the service take a repaired file up, so what
+            # get_config() then returns are the real settings unless it says otherwise.
+            self._config_unreadable = bool(self._api.system_status().get("config_problem"))
             cfg = self._api.get_config()
             pw_set = self._api.smtp_password_status()
         except ApiError as e:

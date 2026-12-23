@@ -33,6 +33,7 @@ ANCHORS = [
     "pidatalink",
     "pidatalink-fails",
     "excelidentity",
+    "settings-file",
     "dryrun",
     "emailalerts",
     "failurealerts",

@@ -113,6 +113,17 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   never deleted the old folder, so `importlib.metadata` could return the older one. Fixed by
   `[InstallDelete]` in `packaging/innosetup/reportflow.iss`. If you add a new frozen dir,
   add its dist-info to that section.
+- **Never save over a `reportflow.toml` that can't be read (0.17.1).** The service then runs on an
+  empty default, and "re-save from Settings" — the app's own advice — wiped every job. While
+  `ServiceState.config_error` is set every save goes through `require_config()` (409), and so does
+  any endpoint before it reads the job list (empty now, the real one a moment later); log clean-up
+  waits too. A new save path must do the same, and a window that shows settings and saves them
+  asks `system_status()` first (`GET /config` answers with the empty default). The file is kept
+  once per content (`.invalid-<date>`) and read again (`recheck_config`) by the 4 s status call when
+  its time or size changed, and once a minute whatever they say — a restored backup keeps its date —
+  but never while it is still being written. Only `start_empty` replaces it, after one more read.
+  A blank file is unreadable, not "no jobs". `ConfigError.reason` is the text users see; keep
+  pydantic's copy of the rejected input out of it (someone may have typed a password there).
 - **Error cells are delivered, not fatal.** `fail_if_sheet_has_errors` defaults **False**:
   pre-existing `#REF!` etc. are reported as run *warnings* and the report still goes out.
   Strict failing is opt-in. (Real jobs have permanent `#REF!` cells; failing blocked
