@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from PySide6.QtWidgets import QDialog
 
+from reportflow.ui.api_client import ApiError
 from reportflow.ui.feedback import field_error, toasts
 from reportflow.ui.group_editor import EmailGroupDialog, group_name_problem
 from reportflow.ui.recipient_field import GROUP
@@ -62,6 +63,36 @@ def test_a_bad_name_is_shown_on_the_field(qtbot, name, message):
     dlg.save_form()
     assert message in field_error(dlg.name)
     assert not api.sent_groups and dlg.result() == 0
+
+
+def test_no_group_is_edited_while_the_settings_file_cannot_be_read(qtbot):
+    """The service has no groups then. Saving from this window once the file was repaired left
+    only the group shown in it — the other groups were gone."""
+    from reportflow.ui.windows.job_editor import JobEditorDialog
+
+    api = _api()
+    editor = JobEditorDialog(api, _sample_job_dict())
+    qtbot.addWidget(editor)
+    api.config_error = "There is a mistake on line 48: a closing quote is missing."
+    api.get_config = lambda: {**FakeApi().get_config(), "email": {}}
+    with pytest.raises(ApiError, match="can't read its settings file. There is a mistake on line"):
+        EmailGroupDialog(api, "Plant leads")
+    editor.test_to.group_edit_requested.emit("Plant leads")  # doesn't open (exec would block)
+    (said,) = toasts(editor)
+    assert "Can't edit the group — ReportFlow can't read its settings file." in said
+    assert "isn't reachable" not in said and not api.sent_groups
+
+
+def test_the_state_of_the_file_is_asked_before_the_groups(qtbot):
+    """The status call makes the service take a repaired file up; the other way round the window
+    would show no groups although the file is fine by now."""
+    api = _api()
+    calls = []
+    status, config = api.system_status, api.get_config
+    api.system_status = lambda: (calls.append("status"), status())[1]
+    api.get_config = lambda: (calls.append("config"), config())[1]
+    qtbot.addWidget(EmailGroupDialog(api, "Plant leads"))
+    assert calls == ["status", "config"]
 
 
 def test_double_clicking_a_chip_edits_the_group_and_the_job_follows(qtbot, monkeypatch):

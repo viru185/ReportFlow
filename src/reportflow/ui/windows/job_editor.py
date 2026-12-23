@@ -914,7 +914,8 @@ class JobEditorDialog(FormDialog):
         try:
             dialog = EmailGroupDialog(self._api, name, self)
         except ApiError as e:
-            toast(self, f"Can't edit the group — the service isn't reachable ({e}).", "error")
+            why = str(e) if e.status_code else f"the service isn't reachable ({e})."
+            toast(self, f"Can't edit the group — {why}", "error")
             return
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return

@@ -58,7 +58,13 @@ class EmailGroupDialog(FormDialog):
         self.setWindowTitle(f"Email group — {name}")
         self.setMinimumWidth(520)
         self.resize(600, 380)
-        config = api.get_config()  # ApiError goes to the caller: nothing to edit offline
+        # ApiError goes to the caller: nothing to edit offline, nor while the service can't read
+        # its settings file. The groups are missing then, and Save would replace the real ones
+        # as soon as the file is repaired. (Asked first: it also takes a repaired file up.)
+        problem = api.system_status().get("config_problem")
+        if problem:
+            raise ApiError(f"ReportFlow can't read its settings file. {problem['reason']}", 409)
+        config = api.get_config()
         # (name, members) of every group, as the service has them now.
         self._groups: list[tuple[str, list[str]]] = [
             (str(g["name"]), [str(m) for m in g.get("members") or []])
