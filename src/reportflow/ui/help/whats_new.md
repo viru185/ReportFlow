@@ -1,5 +1,55 @@
 # What's new in ReportFlow
 
+## 0.17.1
+
+### Please check
+
+- **Weekday numbers in a custom schedule** now mean the usual days: 1 is Monday, 5 is Friday,
+  0 or 7 is Sunday. Until now every number ran a day late, so `1-5` ran Tuesday to Saturday. If
+  you had set the numbers one lower to make up for it, change them back. Names such as `MON-FRI`
+  were always right. A job's Schedule tab now shows the days in words.
+- **A chart on its own tab** is now sent only when you tick it, like any other sheet. Until now it
+  was always in the emailed Excel file and in the PDFs, and ticking it failed the run.
+
+### Fixed
+
+**Reports and Excel**
+
+- When a report finished, ReportFlow could close other people's Excel on the same server, with
+  their unsaved work. It now closes only the Excel it started itself.
+- Two jobs that save the same file name in the same folder could email each other's report. The
+  second one now gets its job's name added, and the run says so.
+- A data sheet that comes out empty fails the run again, even when a logo or chart is still on it.
+
+**Schedules and failure alerts**
+
+- A scheduled report that couldn't start because the computer was off or asleep, or because
+  ReportFlow wasn't running, now shows as failed and sends a failure alert. Until now it was
+  silently skipped. If ReportFlow is back within 5 minutes, the report still starts.
+- A scheduled run that was cut off by a restart or an update now sends its failure alert once
+  ReportFlow is running again. So does one that ReportFlow couldn't start at all, for example
+  because an antivirus had removed one of its files.
+- A custom schedule that can't run, such as hour 25 or 31 February, can't be saved any more: the
+  editor says what is wrong. If a job already has one, its card says **Schedule problem**.
+
+**Emails and recipients**
+
+- When the mail server refuses some of the recipients, the run now names them and says how many
+  people got the report. Until now it said everybody did.
+- **Enter** in a recipient box adds exactly the address you typed, not a similar one from the list.
+- Clicks right after changing an address in place no longer get lost.
+
+**Jobs and settings**
+
+- Run, Edit, Delete and the other buttons work for jobs with `#` or `%` in their name. Until now
+  they could reach a different job.
+- If the settings file is damaged, ReportFlow no longer overwrites it and your jobs are not lost.
+  The dashboard says what is wrong, and loads the jobs by itself once the file is repaired.
+- Settings opened while the ReportFlow service was restarting showed standard values, and Save then
+  replaced your real settings with them. Save is now switched off there.
+- Curly brackets in a sheet name no longer make the job list disappear.
+- **Later** while an update is downloading no longer closes ReportFlow.
+
 ## 0.17.0
 
 ### New
