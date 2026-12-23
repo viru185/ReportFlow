@@ -295,9 +295,10 @@ def _nothing_to_fill(sheet: xw.Sheet) -> bool:
         return False
 
 
-def _ungroup_tabs(book: xw.Book) -> None:
-    """Leave one tab selected. A workbook saved with several tabs selected together prints all
-    of them for each one, so a PDF would show sheets nobody ticked."""
+def _ungroup_tabs(book: xw.Book, keep: str) -> None:
+    """Leave one tab selected: ``keep``, a visible one. A workbook saved with several tabs
+    selected together prints all of them for each one, so a PDF would show sheets nobody ticked.
+    Not simply the first selected one: hidden tabs can be selected too, and Excel refuses those."""
     for window in book.api.Windows:
         if int(window.SelectedSheets.Count) < 2:
             continue
@@ -305,7 +306,7 @@ def _ungroup_tabs(book: xw.Book) -> None:
         if hidden:  # selecting in a hidden window fails, and can crash Excel
             window.Visible = True
         window.Activate()
-        window.SelectedSheets.Item(1).Select(True)
+        _tab(book, keep).Select(True)  # in the active window
         if hidden:
             window.Visible = False
         logger.info("Ungrouped the selected tabs before the PDF export")
@@ -1326,7 +1327,7 @@ class ExcelRun:
         for a sheet whose name starts with ``#``.
         """
         single = len(sheet_names) == 1
-        _ungroup_tabs(book)
+        _ungroup_tabs(book, sheet_names[0])  # open_workbook made it visible
         produced: list[Path] = []
         for name in sheet_names:
             self._check_deadline(f"exporting PDF for {name}")

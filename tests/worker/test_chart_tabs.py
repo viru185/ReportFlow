@@ -88,29 +88,51 @@ def test_a_chart_tab_has_no_cells_to_check_or_freeze():
 # -- tabs selected together ---------------------------------------------------------------
 
 
-class _Window:
-    def __init__(self, *selected, visible=True):
-        self.log: list[str] = []
-        self.Visible = visible
-        tabs = [SimpleNamespace(Select=lambda replace: self._select(replace)) for _ in selected]
-        self.SelectedSheets = SimpleNamespace(Count=len(tabs), Item=lambda i: tabs[i - 1])
+class _Windows:
+    """The windows of a workbook, given the tabs selected in each, as Excel has them: Select
+    works on the active window, and fails for a hidden tab."""
 
-    def Activate(self):  # noqa: N802 — COM name
-        self.log.append("activate")
+    def __init__(self, *selected, hidden_tabs=()):
+        self.hidden_tabs = hidden_tabs
+        self.all = [self._window(list(names)) for names in selected]
+        self.active = None
+        sheets = SimpleNamespace(Item=self._tab)
+        self.book = SimpleNamespace(api=SimpleNamespace(Windows=self.all, Sheets=sheets))
 
-    def _select(self, replace):
-        assert self.Visible, "selecting in a hidden window can crash Excel"
-        assert replace is True
-        self.log.append("select")
+    def _window(self, names):
+        window = SimpleNamespace(Visible=True, names=names)
+        window.Activate = lambda: setattr(self, "active", window)
+        window.SelectedSheets = SimpleNamespace(
+            Count=len(names), Item=lambda i: self._tab(window.names[i - 1])
+        )
+        return window
+
+    def _tab(self, name):
+        def select(replace):
+            assert self.active is not None
+            assert self.active.Visible, "selecting in a hidden window can crash Excel"
+            assert replace is True
+            if name in self.hidden_tabs:
+                raise RuntimeError("Select method of Worksheet class failed")
+            self.active.names = [name]
+
+        return SimpleNamespace(Name=name, Select=select)
 
 
 def test_only_windows_with_several_selected_tabs_are_touched():
-    one, hidden_one = _Window("Data"), _Window("Data", visible=False)
-    several, hidden = _Window("Data", "Trend"), _Window("Data", "Trend", visible=False)
-    windows = [one, hidden_one, several, hidden]
-    _ungroup_tabs(SimpleNamespace(api=SimpleNamespace(Windows=windows)))
-    assert [w.log for w in windows] == [[], [], ["activate", "select"], ["activate", "select"]]
-    assert [w.Visible for w in windows] == [True, False, True, False]
+    windows = _Windows(["Old"], ["Old"], ["Data", "Trend"], ["Data", "Trend"])
+    for window in windows.all[1::2]:
+        window.Visible = False
+    _ungroup_tabs(windows.book, "Data")
+    assert [w.names for w in windows.all] == [["Old"], ["Old"], ["Data"], ["Data"]]
+    assert [w.Visible for w in windows.all] == [True, False, True, False]
+
+
+def test_a_hidden_tab_among_the_selected_ones_does_not_stop_the_run():
+    """Hiding a selected tab leaves it selected, in Excel and in files written by scripts."""
+    windows = _Windows(["Raw", "Data"], ["Raw", "Old"], hidden_tabs=["Raw", "Old"])
+    _ungroup_tabs(windows.book, "Data")
+    assert [w.names for w in windows.all] == [["Data"], ["Data"]]
 
 
 # -- the clean-up of the saved file -------------------------------------------------------
@@ -172,7 +194,8 @@ CHARTS = {"Trend": "visible", "Bob's chart": "visible", "Old": "hidden", "Older"
 @pytest.fixture(scope="module")
 def workbooks(tmp_path_factory):
     """Built with Excel: worksheets and chart tabs, saved plain, with tabs selected together
-    and with a protected structure; and the PDFs 0.17.0 made of the ordinary sheets."""
+    (also with the first of them hidden) and with a protected structure; and the PDFs 0.17.0
+    made of the ordinary sheets."""
     import xlwings as xw
 
     folder = tmp_path_factory.mktemp("charts")
@@ -204,6 +227,10 @@ def workbooks(tmp_path_factory):
         api.Protect("pw", True)
         book.save(str(folder / "protected.xlsx"))
         api.Unprotect("pw")
+        api.Sheets("Data").Visible = 0
+        assert api.Windows(1).SelectedSheets.Item(1).Name == "Data"  # Excel leaves it selected
+        book.save(str(folder / "hidden first.xlsx"))
+        api.Sheets("Data").Visible = -1
         api.Sheets("Data").Select(True)
         for name in CHARTS:
             api.Sheets(name).Visible = -1
@@ -274,6 +301,17 @@ def test_ticked_chart_tabs_are_sent_like_sheets(workbooks, tmp_path):
     assert "Data 6" in trend
     assert "Bob's #2 1" in bobs_chart
     assert older == trend
+    assert result.warnings == []
+
+
+@pytest.mark.excel
+def test_a_hidden_tab_selected_with_others_does_not_disturb(workbooks, tmp_path):
+    """Excel can't select a hidden tab: the first try at ungrouping failed every such run."""
+    names = ["Bob's #2", "Übersicht €"]
+    result = _run(workbooks, tmp_path, names, book="hidden first")
+    assert _states(tmp_path / "out_email.xlsx") == dict.fromkeys(names, "visible")
+    for name in names:
+        assert _pages(tmp_path / f"{name}.pdf") == _pages(workbooks / f"{name}.pdf")
     assert result.warnings == []
 
 
