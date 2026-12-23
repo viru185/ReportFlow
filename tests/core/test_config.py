@@ -259,3 +259,142 @@ def test_update_check_on_startup_is_off_by_default():
     from reportflow.core.config.models import UiSettings
 
     assert UiSettings().check_updates_on_startup is False
+
+
+# -- a file changed by hand (0.17.1): whatever is wrong with it is a ConfigError with a plain reason
+
+
+def _written(tmp_path, content: str | bytes) -> Path:
+    path = tmp_path / "by hand.toml"
+    path.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+    return path
+
+
+def _good_text(tmp_path, **job) -> str:
+    cfg = default_config()
+    cfg.jobs.append(_sample_job(**job))
+    return save_config(cfg, tmp_path / "good.toml").read_text(encoding="utf-8")
+
+
+def test_a_file_with_a_byte_order_mark_loads(tmp_path):
+    # Notepad on older servers writes one in front of UTF-8 text.
+    text = _good_text(tmp_path, name="Énergie – été")
+    assert load_config(_written(tmp_path, "\ufeff" + text)).jobs[0].name == "Énergie – été"
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "cp1252"])  # PowerShell 5.1: Out-File, Set-Content
+def test_another_encoding_says_save_it_as_utf_8(tmp_path, encoding):
+    text = _good_text(tmp_path, name="Énergie – été")
+    with pytest.raises(ConfigError, match="save it as UTF-8") as error:
+        load_config(_written(tmp_path, text.encode(encoding)))
+    assert "isn't saved as UTF-8. Open it in Notepad" in error.value.reason
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"", b"\r\n  \r\n", b"\xef\xbb\xbf", b"\0" * 900],
+    ids=["empty", "blank lines", "byte order mark only", "zeros"],
+)
+def test_a_blank_file_is_damaged_not_a_file_without_jobs(tmp_path, content):
+    with pytest.raises(ConfigError) as error:
+        load_config(_written(tmp_path, content))
+    assert error.value.reason == "There is no text in the file: it is empty or damaged."
+    assert not error.value.locked
+
+
+@pytest.mark.parametrize(
+    ("line", "said"),
+    [
+        (r'x = "C:\Reports"', "on line 2: in a path, write every \\ twice"),
+        (r'x = "C:\Users\me"', "on line 2: in a path, write every \\ twice"),
+        ('x = "C:/Reports', "on line 2: a closing quote is missing"),
+        ('x = "C:/Reports\\"', "on line 2: a closing quote is missing, or there is a \\"),
+        ("x = 'C:/Reports", "in the file: a closing quote is missing"),
+        ("x = “C:/Reports”", 'on line 2: text needs straight quotes (")'),
+        ("x = True", "on line 2: text needs straight quotes"),
+        ('x = ["a" "b"]', "on line 2: a comma or a closing bracket is missing"),
+        ("x 1", "on line 2: this is not a setting"),
+        ("[app]\nx = 1\n[app]", "on line 4: this setting or section is there twice"),
+        ('x = "a" b', "on line 2: something after the value"),
+        ("x =", "on line 2: the value after = is missing."),
+        ('x = ["a",, "b"]', "on line 2: there is a comma too many."),
+        ('x = [\n  "a",\n  b@corp.example.com,\n]', "on line 4: text needs straight quotes"),
+        # Neither is a TOMLDecodeError; the first one kept the service from starting.
+        pytest.param("x = " + "1" * 4301, "in the file: a number is far too long.", id="digits"),
+        pytest.param("x = " + "[" * 5000, "far too many brackets inside each other", id="nested"),
+    ],
+)
+def test_the_usual_slips_name_the_line_and_what_to_change(tmp_path, line, said):
+    with pytest.raises(ConfigError, match="could not parse") as error:
+        load_config(_written(tmp_path, f"config_version = 1\n{line}\ny = 1\n"))
+    assert said in error.value.reason
+
+
+def test_a_forgotten_closing_bracket_is_not_blamed_on_the_next_setting(tmp_path):
+    """Every list is written over several lines, so losing its ``]`` is an easy slip. The parser
+    stops at the line below, which is right, and only says "Invalid value"."""
+    lines = _good_text(tmp_path).splitlines()
+    brackets = [i for i, line in enumerate(lines) if line == "]"]
+    assert len(brackets) >= 5
+    for i in brackets:
+        with pytest.raises(ConfigError, match="could not parse") as error:
+            load_config(_written(tmp_path, "\n".join(lines[:i] + lines[i + 1 :]) + "\n"))
+        below = next((n for n, line in enumerate(lines[i + 1 :], start=i + 1) if line), None)
+        assert error.value.reason == (
+            f"There is a mistake just above line {below}: the list there has no closing bracket ]."
+            if below
+            else "There is a mistake at the end of the file: a closing bracket ] or a value is "
+            "missing."
+        )
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "said"),
+    [
+        ('stage = "testing"', 'stage = "test"', "“stage” in job “daily_sales” isn't right"),
+        ('"0 18 * * 1-5"', '"6 pm"', "“schedule_crons” in job “daily_sales” isn't right"),
+        ('"ops@corp.example.com"', '"ops"', "“prod.cc” in job “daily_sales” isn't right"),
+        ('"ops@corp.example.com"', '{ group = "Ops" }', "uses email group 'Ops'"),
+        ('name = "daily_sales"\n', "", "“name” is missing in job number 1."),
+        ("log_retention_days = 30", 'log_retention_days = "x"', "“log_retention_days” in [app]"),
+        ("[app]", "sheets = 1\n[app]", "doesn't know: “sheets”. Check its spelling."),
+    ],
+)
+def test_a_setting_that_does_not_fit_is_named_with_its_job(tmp_path, old, new, said):
+    text = _good_text(tmp_path)
+    assert old in text
+    with pytest.raises(ConfigError, match="invalid configuration") as error:
+        load_config(_written(tmp_path, text.replace(old, new, 1)))
+    assert said in error.value.reason
+
+
+def test_the_file_of_a_newer_version_says_so_and_never_repeats_what_was_typed(tmp_path):
+    text = _good_text(tmp_path).replace("[smtp]", '[smtp]\npassword = "hunter2"\nteams = 1', 1)
+    with pytest.raises(ConfigError) as error:
+        load_config(_written(tmp_path, text))
+    reason = error.value.reason
+    assert "doesn't know: “password” in [smtp]" in reason and "(1 more like this.)" in reason
+    assert "If a newer version saved the file, install that version again." in reason
+    assert "hunter2" not in reason + str(error.value)
+
+
+def test_a_value_of_the_wrong_kind_is_a_config_error_too(tmp_path):
+    # The groups list is read by a validator that ran into a TypeError with a number.
+    text = _good_text(tmp_path).replace("[job.prod]\n", "[job.prod]\nto_groups = 5\n", 1)
+    with pytest.raises(ConfigError, match="invalid configuration") as error:
+        load_config(_written(tmp_path, text))
+    assert "wrong kind of value" in error.value.reason
+
+
+def test_a_file_that_cannot_be_opened_is_told_from_a_damaged_one(tmp_path):
+    with pytest.raises(ConfigError) as error:
+        load_config(tmp_path)  # a folder: Windows refuses it like a file locked by a program
+    assert error.value.locked and "Another program has the file open" in error.value.reason
+    with pytest.raises(ConfigError, match="not found") as error:
+        load_config(tmp_path / "gone.toml")
+    assert not error.value.locked and error.value.reason == "The file isn't there. Put it back."
+
+
+def test_a_hand_written_file_needs_no_version_number(tmp_path):
+    text = _good_text(tmp_path).replace("config_version = 1\n", "")
+    assert load_config(_written(tmp_path, text)).jobs[0].name == "daily_sales"
