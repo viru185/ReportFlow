@@ -9,7 +9,8 @@ Built from real field runs and from every message the worker and the service can
 the catalogue doesn't know falls back to "ReportFlow stopped while <step>" with the first line
 of the technical text.
 
-Pure (no Qt, no I/O): the run history, the dashboard card and the failure email all use it.
+Pure (no Qt, no I/O but a log line): the run history, the dashboard card and the failure email
+all use it.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
+
+from loguru import logger
 
 Tone = Literal["success", "warning", "error", "info"]
 
@@ -61,8 +64,14 @@ class _Rule:
         match = self.pattern.search(text)
         if match is None:
             return None
-        headline = self.headline(match) if callable(self.headline) else self.headline
-        return Plain(headline.format(**match.groupdict()), self.todo, self.help, tone)
+        # Only the catalogue's own fixed text is a template. A callable's sentence is finished
+        # and already holds the user's names: formatting it again failed on a sheet called
+        # "Unit {A}". (``todo`` is never one either — "add {workbook} to the file name".)
+        if callable(self.headline):
+            headline = self.headline(match)
+        else:
+            headline = self.headline.format(**match.groupdict())
+        return Plain(headline, self.todo, self.help, tone)
 
 
 def _rule(
@@ -533,6 +542,28 @@ def run(run: Mapping[str, Any] | Any) -> Plain:
         head += f", while {_lower_first(at.group('step'))}." if at else "."
         return Plain(head, _TIMEOUT_TODO, "advanced", "error")
     return failure(error, step=last_step(run))
+
+
+_ODD_RUNS: set[str] = set()  # the runs run_or_raw logged: the dashboard asks every 4 s
+
+
+def run_or_raw(record: Mapping[str, Any] | Any) -> Plain:
+    """:func:`run` for lists and alerts. Should the catalogue trip over one run, that run
+    shows the first line of its own technical text — it never takes the others with it."""
+    try:
+        return run(record)
+    except Exception as e:  # noqa: BLE001 — whatever it was, every other run must still show
+        run_id = str(_get(record, "run_id"))
+        if run_id not in _ODD_RUNS:
+            _ODD_RUNS.add(run_id)
+            logger.opt(exception=e).error("Could not put run {} into plain words", run_id)
+    status = str(_get(record, "status") or "")
+    texts = [_get(record, "error_summary"), *(_get(record, "warnings") or [])]
+    raw = next((line for line in (_first_line(str(t or "")) for t in texts) if line), "")
+    tone: Tone = "error"
+    if status in ("success", "running", "stopped"):
+        tone = "warning" if status == "success" else "info"
+    return Plain(raw or f"{status.replace('_', ' ').capitalize()}.", tone=tone, help="logs")
 
 
 # -- steps -----------------------------------------------------------------------------------

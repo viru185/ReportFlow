@@ -188,6 +188,31 @@ def test_a_new_problem_or_a_day_later_alerts_again():
     assert alerts.should_alert(again, [old])
 
 
+def test_a_sheet_name_with_braces_does_not_stop_the_alert(tmp_path):
+    braces = {"warnings": ["sheet 'Unit {A}': 3 error cell(s) (#REF!) — delivered anyway"]}
+    now = _run(0, RunStatus.FAILED, hours_ago=0).model_copy(update=braces)
+    earlier = _run(1, RunStatus.FAILED, hours_ago=30, alerted=True).model_copy(update=braces)
+    assert alerts.should_alert(now, [earlier])
+    job = _live_job(tmp_path)
+    message, envelope = alerts.build_failure_alert(_config(job), job, now)
+    assert envelope == [TEST_TO, TEST_CC]
+    assert "What happened: ReportFlow stopped" in message.get_body(("plain",)).get_content()
+
+
+def test_a_run_nobody_can_put_into_words_is_still_alerted(tmp_path, monkeypatch):
+    from reportflow.core import explain
+
+    def trip(_record):
+        raise ValueError("odd")
+
+    monkeypatch.setattr(explain, "run", trip)
+    now = _run(0, RunStatus.FAILED, hours_ago=0, error="Excel said no\nTraceback")
+    assert alerts.should_alert(now, [_run(1, RunStatus.FAILED, hours_ago=1, alerted=True)])
+    job = _live_job(tmp_path)
+    message, _ = alerts.build_failure_alert(_config(job), job, now)
+    assert "What happened: Excel said no" in message.get_body(("plain",)).get_content()
+
+
 def test_working_again_needs_an_alerted_failure():
     ok = _run(0, RunStatus.SUCCESS, hours_ago=0)
     assert not alerts.should_say_working_again(ok, [_run(1, RunStatus.FAILED, hours_ago=1)])

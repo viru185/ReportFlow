@@ -83,7 +83,7 @@ def failures_before(history: Iterable[RunRecord], current: RunRecord) -> list[Ru
 def _problem(record: RunRecord) -> tuple[str, str]:
     """What went wrong, for "the same problem again": the plain headline, and for an error
     the catalogue doesn't know (all read "ReportFlow stopped while …") its own first line."""
-    plain = explain.run(record)
+    plain = explain.run_or_raw(record)
     return plain.headline, plain.detail
 
 
@@ -151,7 +151,7 @@ _FOOT = (
 def build_failure_alert(
     config: AppConfig, job: JobConfig, record: RunRecord
 ) -> tuple[EmailMessage, list[str]]:
-    plain = explain.run(record)
+    plain = explain.run_or_raw(record)
     host = os.environ.get("COMPUTERNAME", "the server")
     lines = [
         ("", f"The scheduled run of “{job.name}” on {_when(record)} did not work."),

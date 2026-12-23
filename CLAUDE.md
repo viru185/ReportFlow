@@ -393,7 +393,10 @@ Repo: `github.com/viru185/ReportFlow` · Inno AppId `{7F3C6A20-9B4E-4E2A-9C1D-RE
   the run history's folded Technical log shows it all. Steps: `worker/progress.py` records
   `RunStep`s (`step()` / `warn()` / `end()`), the launcher adds waits and email, `RunRecord.steps`
   is a JSON column; per-sheet steps fold in `explain.fold_steps`. `explain.last_step` skips the
-  alert steps the service appends after a run.
+  alert steps the service appends after a run. A rule's fixed headline is a `str.format` template;
+  a callable's result is a finished sentence and is never formatted again (a sheet named
+  "Unit {A}" emptied the dashboard, 0.17.1). Lists and alerts call `explain.run_or_raw`, so one
+  odd run can't take the others with it.
 - **Failure alerts (0.17):** `core/email/alerts.py` — scheduled runs only, FAILURE_STATUSES,
   the job's TEST recipients via `resolve_recipients(is_test=True)` (never production), same
   problem not repeated within 24 h, one "working again". State is only the run history: an

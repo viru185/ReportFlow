@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from string import Formatter
+
 import pytest
+from loguru import logger
 
 from reportflow.core import explain
 
@@ -100,6 +103,50 @@ def test_error_cells_delivered_anyway():
     )
     one = explain.warning("sheet 'X': 1 error cell(s) (#DIV/0!) — delivered anyway")
     assert one is not None and one.headline.startswith("1 cell on “X” shows")
+
+
+@pytest.mark.parametrize("sheet", ["Unit {A}", "{}", "{0}", "{n}", "{", "}", "{{x}}", "{n.real}"])
+def test_braces_in_a_sheet_name_are_just_letters(sheet):
+    """0.17.0 formatted the finished sentence once more: a sheet called "Unit {A}" raised
+    KeyError, and the dashboard showed no job at all."""
+    cells = explain.warning(f"sheet '{sheet}': 3 error cell(s) (#REF!) — delivered anyway")
+    assert cells is not None
+    assert cells.headline == f"3 cells on “{sheet}” show Excel errors (#REF!) — sent anyway."
+    empty = explain.failure(f"sheet '{sheet}' came out EMPTY after refresh — x")
+    assert empty.headline.startswith(f"Sheet “{sheet}” came out empty")
+
+
+def test_every_fixed_sentence_fills_in_only_what_its_pattern_finds():
+    for rule in (*explain._FAILURES, *explain._WARNINGS):
+        if not callable(rule.headline):
+            fields = {part[1] for part in Formatter().parse(rule.headline)} - {None}
+            assert fields <= set(rule.pattern.groupindex), rule.headline
+
+
+def test_a_run_the_catalogue_trips_over_shows_its_own_first_line(monkeypatch):
+    def trip(_record):
+        raise KeyError("A")
+
+    monkeypatch.setattr(explain, "run", trip)
+    monkeypatch.setattr(explain, "_ODD_RUNS", set())
+    logged: list[str] = []
+    sink = logger.add(logged.append, format="{message}")
+    try:
+        failed = _run(run_id="r1", status="failed", error_summary="\n Excel said no \nTraceback")
+        for _ in range(3):  # the dashboard asks every few seconds
+            plain = explain.run_or_raw(failed)
+        assert (plain.headline, plain.tone) == ("Excel said no", "error")
+        warned = explain.run_or_raw(_run(run_id="r2", warnings=["", "sheet 'A{': odd"]))
+        assert (warned.headline, warned.tone) == ("sheet 'A{': odd", "warning")
+        nothing = explain.run_or_raw(_run(run_id="r3", status="timed_out"))
+        assert (nothing.headline, nothing.tone) == ("Timed out.", "error")
+        stopped = explain.run_or_raw(_run(run_id="r4", status="stopped", error_summary="By maria"))
+        assert (stopped.headline, stopped.tone) == ("By maria", "info")
+    finally:
+        logger.remove(sink)
+    assert [line.splitlines()[0] for line in logged] == [
+        f"Could not put run {run_id} into plain words" for run_id in ("r1", "r2", "r3", "r4")
+    ]
 
 
 def test_warnings_drop_noise_and_repeat_nothing():

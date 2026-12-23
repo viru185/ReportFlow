@@ -162,7 +162,7 @@ class _RunRow(QWidget):
         self.when.setObjectName("runWhen")
         top.addWidget(self.when, 1)
         status = str(run.get("status") or "")
-        plain = explain.run(run)
+        plain = explain.run_or_raw(run)
         word = _STATUS_WORDS.get(status, status.replace("_", " ").capitalize())
         if status == "success" and plain.tone == "warning":
             word = "Done ⚠"
@@ -450,7 +450,7 @@ class RunHistoryDialog(QDialog):
 
     def _show_story(self, r: dict, live: dict) -> None:
         if live and r.get("status") == "running":
-            plain = explain.run({**r, "steps": live.get("steps") or []})
+            plain = explain.run_or_raw({**r, "steps": live.get("steps") or []})
             if live.get("phase") == "queued":
                 why = live.get("waiting_for") or "for a free slot"
                 plain = explain.Plain(f"Waiting to start — {why}.", tone="info")
@@ -458,7 +458,7 @@ class RunHistoryDialog(QDialog):
                 who = live["stop_requested_by"]
                 plain = explain.Plain(f"Stopping — asked by {who}.", tone="info")
         else:
-            plain = explain.run(r)
+            plain = explain.run_or_raw(r)
         self.card.setProperty("tone", plain.tone)
         self.card.style().unpolish(self.card)
         self.card.style().polish(self.card)

@@ -339,7 +339,11 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
         if next_runs is None:
             next_runs = svc().scheduler.next_run_times()
         # 0.17: the last run in plain words, for the card's failure line and tooltip.
-        plain = explain.run(latest) if latest and latest.status is not RunStatus.RUNNING else None
+        plain = (
+            explain.run_or_raw(latest)
+            if latest and latest.status is not RunStatus.RUNNING
+            else None
+        )
         return {
             "name": job.name,
             "enabled": job.enabled,

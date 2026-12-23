@@ -148,6 +148,35 @@ def test_the_run_list_says_when_and_how(qtbot):
     assert good.status.text() == "Done ⚠"
 
 
+def test_a_sheet_name_with_braces_opens_like_any_other(qtbot):
+    braces = {**GOOD, "warnings": ["sheet 'Unit {A}': 3 error cell(s) (#REF!) — delivered anyway"]}
+    dlg = _dialog(qtbot, [braces, FAILED])
+    assert dlg.runs.count() == 2
+    checks = " ".join(
+        lbl.text() for lbl in dlg.checks_box.findChildren(type(dlg.headline)) if lbl.text()
+    )
+    assert "3 cells on “Unit {A}” show Excel errors (#REF!)" in checks
+
+
+def test_one_odd_run_never_hides_the_others(qtbot, monkeypatch):
+    from reportflow.core import explain
+
+    plain_words = explain.run
+
+    def trip_over_good(run):
+        if run["run_id"] == GOOD["run_id"]:
+            raise ValueError("odd")
+        return plain_words(run)
+
+    monkeypatch.setattr(explain, "run", trip_over_good)
+    dlg = _dialog(qtbot, [GOOD, FAILED])
+    assert dlg.runs.itemWidget(dlg.runs.item(1)).status.text() == "Failed"
+    assert dlg.runs.itemWidget(dlg.runs.item(0)).status.text() == "Done ⚠"
+    # The odd run opens too, with its own words.
+    assert dlg.headline.text() == GOOD["warnings"][0]
+    assert "Emailed to 3 people." in _texts(dlg.files_grid)
+
+
 def test_an_old_run_without_steps_says_so(qtbot):
     old = {k: v for k, v in GOOD.items() if k != "steps"}
     dlg = _dialog(qtbot, [old])

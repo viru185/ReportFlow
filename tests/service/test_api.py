@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from reportflow.core.config.loader import save_config
 from reportflow.core.config.models import AppConfig, SmtpConfig, TestSettings
 from reportflow.core.ipc.contract import RunStatus
-from reportflow.core.state import RunTrigger
+from reportflow.core.state import RunRecord, RunTrigger
 from reportflow.service.api import ServiceState, create_app
 
 from .inflight import queued_run
@@ -685,6 +685,54 @@ def test_dashboard_order_is_saved_and_must_name_every_job(client):
     for names in (["gamma", "alpha"], ["gamma", "alpha", "beta", "delta"], ["a", "a", "b"]):
         assert c.post("/jobs/reorder", json={"names": names}).status_code == 409
     assert [j["name"] for j in c.get("/jobs").json()] == ["gamma", "alpha", "beta"]
+
+
+def _three_jobs_each_with_a_run(client, warnings: dict[str, str]) -> None:
+    c, tmp_path = client
+    _make_wb(tmp_path / "t.xlsx")
+    for name in ("alpha", "beta", "gamma"):
+        assert c.post("/jobs", json={**_job_payload(tmp_path), "name": name}).status_code == 201
+        c.app.state.svc.run_store.upsert(
+            RunRecord(
+                run_id=f"run-{name}",
+                job_name=name,
+                trigger=RunTrigger.SCHEDULED,
+                status=RunStatus.SUCCESS,
+                started_at="2026-12-22T06:00:00",
+                finished_at="2026-12-22T06:01:00",
+                warnings=[warnings[name]] if name in warnings else [],
+            )
+        )
+
+
+def test_a_sheet_name_with_braces_does_not_empty_the_dashboard(client):
+    """0.17.0: one run with error cells on a sheet called "Unit {A}" made GET /jobs fail —
+    no job card at all — and the job could not be opened either."""
+    c, _ = client
+    odd = "sheet 'Unit {A}': 3 error cell(s) (#REF!) — delivered anyway"
+    _three_jobs_each_with_a_run(client, {"beta": odd})
+    jobs = {j["name"]: j for j in c.get("/jobs").json()}
+    assert list(jobs) == ["alpha", "beta", "gamma"]
+    assert jobs["beta"]["last_headline"] == "Built, with 1 thing to check."
+    assert c.get("/jobs/beta").json()["summary"]["last_headline"] == jobs["beta"]["last_headline"]
+
+
+def test_one_odd_run_never_takes_the_other_jobs_with_it(client, monkeypatch):
+    from reportflow.core import explain
+
+    c, _ = client
+    _three_jobs_each_with_a_run(client, {"beta": "sheet 'X': odd\nmore"})
+    plain_words = explain.run
+
+    def trip_over_beta(run):
+        if run.job_name == "beta":
+            raise KeyError("A")
+        return plain_words(run)
+
+    monkeypatch.setattr(explain, "run", trip_over_beta)
+    jobs = {j["name"]: j for j in c.get("/jobs").json()}
+    assert jobs["beta"]["last_headline"] == "sheet 'X': odd"  # its own first line
+    assert jobs["alpha"]["last_headline"] == jobs["gamma"]["last_headline"] == "Built."
 
 
 def test_job_with_an_unknown_email_group_is_refused(client):
