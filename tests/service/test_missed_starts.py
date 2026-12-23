@@ -172,6 +172,21 @@ def test_a_start_the_computer_slept_through_is_recorded_and_alerted(
     assert (step.text, step.state) == ("Emailing a failure alert to 2 test people", "ok")
 
 
+def test_a_computer_back_within_five_minutes_still_makes_the_report(tmp_path, started):
+    """It woke up 4:59 after the report was due, and the scheduler can take a minute more to
+    notice: that must not turn it into a missed one."""
+    starts: list[str] = []
+    launcher = SimpleNamespace(
+        record_missed_start=lambda *args: starts.append("missed"),
+        submit_job_by_name=lambda name, trigger: starts.append(name),
+    )
+    service = started(launcher, _config(_job(tmp_path, schedule_crons=[FAR])))
+    noticed_after = timedelta(minutes=5, seconds=55)
+    service.scheduler.get_job("daily#0").modify(next_run_time=datetime.now(UTC) - noticed_after)
+    _wait(lambda: starts)
+    assert starts == ["daily"]
+
+
 def test_two_rules_that_meet_miss_one_start(tmp_path, started):
     config = _config(_job(tmp_path, schedule_crons=[FAR, "0 0 1 1 mon", "0 0 2 1 *"]))
     config.app.failure_alerts = False
@@ -257,6 +272,26 @@ def test_a_start_that_waits_survives_saving_a_job(tmp_path, started):
     assert (run.job_name, run.started_at) == ("daily", due.isoformat())
 
 
+def test_a_start_that_falls_due_while_a_job_is_being_saved_is_made(tmp_path, monkeypatch, started):
+    """A new trigger looks for the next time from now on: a start due a moment ago is behind it."""
+    starts: list[str] = []
+    launcher = SimpleNamespace(submit_job_by_name=lambda name, trigger: starts.append(name))
+    config = _config(_job(tmp_path, schedule_crons=[FAR]))
+    service = started(launcher, config)
+    due = datetime.now(UTC) + timedelta(seconds=0.5)
+    service.scheduler.get_job("daily#0").modify(next_run_time=due)
+
+    def takes_its_time():
+        while datetime.now(UTC) <= due:
+            time.sleep(0.02)
+
+    monkeypatch.setattr(service, "_register_maintenance", takes_its_time)
+    config.jobs[0].schedule_crons = ["0 0 2 1 *", FAR]  # and its rule is the second one now
+    service.rebuild(config)
+    _wait(lambda: starts)
+    assert starts == ["daily"]
+
+
 # -- while ReportFlow wasn't running: nobody saw the start ---------------------------------------
 
 
@@ -295,6 +330,22 @@ def test_a_start_no_later_than_five_minutes_is_made(tmp_path, monkeypatch, start
     assert run.trigger is RunTrigger.SCHEDULED and run.worker_log_path  # a real run
     _wait(lambda: not launcher.inflight_run_ids())
     assert _runs(launcher)[0].error_summary == "boom"
+
+
+def test_starts_made_up_for_come_in_their_usual_order(tmp_path, started):
+    """The first of two jobs that share a file name keeps it: the same one as every day."""
+    starts: list[str] = []
+    launcher = SimpleNamespace(
+        run_store=SimpleNamespace(scheduled_since=lambda *args: []),
+        submit_job_by_name=lambda name, trigger: starts.append(name),
+    )
+    due = _daily(_ago(minutes=2))
+    config = _config(_job(tmp_path, name="Ashton", schedule_crons=[due]))
+    soon = _daily(datetime.now() + timedelta(minutes=30))  # what the scheduler does next
+    config.jobs.insert(0, _job(tmp_path, name="Upton", schedule_crons=[due, soon]))
+    _last_alive(hours=30)
+    started(launcher, config, look_back=True)
+    assert starts == ["Ashton", "Upton"]
 
 
 @pytest.mark.parametrize("minutes", [2, 30])

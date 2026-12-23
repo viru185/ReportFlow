@@ -18,8 +18,12 @@ from loguru import logger
 from reportflow.core import paths
 
 # A start this late is still made; a later one is reported instead (a morning report at night
-# helps nobody). APScheduler applies the same limit to the starts it sees.
+# helps nobody).
 GRACE = timedelta(minutes=5)
+# How often the scheduler looks round at least. After a sleep it can take this long to notice that
+# the computer is awake again, so APScheduler gets this much more: a start the computer was back
+# for in time must not count as missed.
+BEAT = timedelta(minutes=1)
 _MINUTE = timedelta(minutes=1)
 
 
@@ -28,7 +32,7 @@ class EveryMinute(BaseTrigger):
     through every minute it missed, one by one — a clock that jumps by years stalls it."""
 
     def get_next_fire_time(self, previous_fire_time: datetime | None, now: datetime) -> datetime:
-        return now + _MINUTE
+        return now + BEAT
 
 
 class AliveMark:

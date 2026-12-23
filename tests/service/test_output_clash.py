@@ -3,7 +3,9 @@ to write the same files, and one job's recipients were emailed the other job's r
 
 from __future__ import annotations
 
+import threading
 import time
+from datetime import UTC, datetime
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -17,8 +19,10 @@ from reportflow.core.ipc.contract import RunStatus
 from reportflow.core.state import RunTrigger
 from reportflow.service import launcher as launcher_module
 from reportflow.service.launcher import Launcher, _file_key, _files_written
+from reportflow.service.scheduler import SchedulerService
 
 from .test_launcher import _Capture, _config, _free_port, _job, _launcher
+from .test_stop_and_queue import _wait
 
 
 def _site_job(tmp_path: Path, site: str, **over):
@@ -89,6 +93,44 @@ def test_two_jobs_at_once_never_share_a_file_or_an_email(tmp_path, monkeypatch):
         "report “Action Plan_Upton.xlsx”."
     )
     assert "add {job} to the Filename" in check.todo and check.help == "output"
+
+
+def test_of_two_jobs_due_together_always_the_same_one_keeps_the_name(tmp_path, monkeypatch):
+    """Else the file people open from the folder is one site's today and the other's tomorrow."""
+    far = ["0 0 1 1 *"]  # not during this test (New Year's night aside)
+    config, launcher = _two(
+        tmp_path,
+        _site_job(tmp_path, "Upton", schedule_crons=far),
+        _site_job(tmp_path, "Ashton", schedule_crons=far),
+    )
+    files, over, resolve = {}, threading.Event(), Launcher._resolve_is_test
+
+    def run(slot, config, job, request, record):
+        files[job.name] = _names(request)
+        over.wait(20)
+        launcher._forget(slot)
+
+    def a_busy_computer(job, trigger):
+        if job.name == "Ashton":
+            time.sleep(0.3)  # plenty of time for Upton to overtake it
+        return resolve(job, trigger)
+
+    monkeypatch.setattr(launcher, "_run_slot", run)
+    monkeypatch.setattr(launcher, "_resolve_is_test", a_busy_computer)
+    service = SchedulerService(launcher)
+    service.start()
+    try:
+        service.rebuild(config)
+        service.scheduler.pause()
+        now = datetime.now(UTC)
+        for job in config.jobs:
+            service.scheduler.get_job(f"{job.name}#0").modify(next_run_time=now)
+        service.scheduler.resume()
+        _wait(lambda: len(files) == 2)
+    finally:
+        over.set()
+        service.shutdown()
+    assert files == {"Ashton": ["Action Plan.xlsx"], "Upton": ["Action Plan_Upton.xlsx"]}
 
 
 def test_the_names_are_held_until_the_email_is_out(tmp_path, monkeypatch):

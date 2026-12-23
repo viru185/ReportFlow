@@ -172,7 +172,9 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   (`_Slot.outputs`, under `_cv`), from submit to `_forget` — admission is released before
   emailing, and the email reads the files. The later run gets `_<job name>` and a warning; with no
   clash the names are exactly the configured ones. `_files_written` repeats the worker's naming
-  (a test compares them): change both together.
+  (a test compares them): change both together. The scheduler makes its starts on ONE thread
+  (`SchedulerService.__init__`; the nightly clean-up has its own): with APScheduler's ten it was
+  a race which of two jobs due together got the plain name, another one from day to day.
 - **Each run opens a PRIVATE COPY of its workbook (0.16).** A workbook open on someone's PC
   made runs open it read-only (133 runs on the customer server). `worker/private_copy.py`
   copies the last saved file to `runs/<id>/inputs/<n>/<same name>` (share-read works while it
@@ -238,9 +240,10 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   alert — from the `EVENT_JOB_MISSED` listener, and from `catch_up` after start-up, which looks
   back to the `state/scheduler.alive` mark (`service/missed_starts.py`). Reported, never run late.
   The internal once-a-minute heartbeat touches the mark and also keeps APScheduler's waits short:
-  Windows doesn't count the hours asleep, so one long wait ended hours late. Internal ids go in
-  `_INTERNAL_JOB_IDS`. While the settings file can't be read there are no jobs: the look-back, the
-  mark and owed alerts then wait for the `rebuild` with the real ones.
+  Windows doesn't count the hours asleep, so one long wait ended hours late. (Hence APScheduler's
+  limit is 5 minutes plus that one.) Internal ids go in `_INTERNAL_JOB_IDS`. While the settings
+  file can't be read there are no jobs: the look-back, the mark and owed alerts then wait for the
+  `rebuild` with the real ones.
 - **Inno Setup / ISPP:** a `{code:Fn}` scripted constant *must* be
   `function Fn(Param: String): String`. Any line whose first non-whitespace char is `#` is
   read as a preprocessor directive — never start a continuation line with `#13#10`.

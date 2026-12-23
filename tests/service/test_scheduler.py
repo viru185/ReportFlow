@@ -3,9 +3,13 @@ of its triggers fire."""
 
 from __future__ import annotations
 
+import threading
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from reportflow.service.scheduler import SchedulerService
+
+from .test_stop_and_queue import _wait
 
 
 def _rebuilt(**schedules: list[str]) -> SchedulerService:
@@ -111,3 +115,27 @@ def test_two_triggers_meeting_start_the_job_once(monkeypatch):
     service._last_fired["daily"] = "2000-01-01 00:00"  # a later minute starts it again
     service._fire("daily")
     assert started == ["daily", "weekly", "daily"]
+
+
+def test_the_nightly_clean_up_never_holds_up_a_report():
+    """The starts share one thread (see test_output_clash.py), and it can take long."""
+    at_work, let_go, started = threading.Event(), threading.Event(), []
+
+    def maintenance():
+        at_work.set()
+        let_go.wait(20)
+
+    launcher = SimpleNamespace(submit_job_by_name=lambda name, trigger: started.append(name))
+    service = SchedulerService(launcher, maintenance)  # type: ignore[arg-type]
+    job = SimpleNamespace(name="daily", enabled=True, schedule_crons=["0 0 1 1 *"])
+    service.start()
+    try:
+        service.rebuild(SimpleNamespace(jobs=[job]))  # type: ignore[arg-type]
+        now = datetime.now(UTC)
+        service.scheduler.get_job("_reportflow_maintenance").modify(next_run_time=now)
+        assert at_work.wait(10)
+        service.scheduler.get_job("daily#0").modify(next_run_time=datetime.now(UTC))
+        _wait(lambda: started == ["daily"], timeout=10)
+    finally:
+        let_go.set()
+        service.shutdown()
