@@ -287,21 +287,23 @@ def _is_pivot_chart(chart: Any) -> bool:
         return False
 
 
-def _nothing_to_fill(sheet: xw.Sheet) -> bool:
-    """True when a worksheet has nothing that could bring data: no values, no formulas, no
-    query or table. Such a sheet (charts only, a cover picture) may stay without values.
-    Anything that can't be read counts as something."""
+def _brings_data(sheet: xw.Sheet) -> Literal["no", "maybe", "yes"]:
+    """Could this worksheet, which shows no value yet, still bring data? "no": it has no
+    formula, query or table, so it may stay without values (charts only, a cover picture).
+    "maybe": only formulas, and they showed nothing when the workbook was saved either.
+    Anything that can't be read counts as "yes"."""
     try:
         api = sheet.api
-        return (
-            api.UsedRange.HasFormula is False  # None: some cells have one
-            and not _has_any_value(sheet.used_range.value)
-            and int(api.QueryTables.Count) == 0  # "remove data before saving" leaves it blank
-            and int(api.ListObjects.Count) == 0
-        )
+        if (
+            _has_any_value(sheet.used_range.value)
+            or int(api.QueryTables.Count)  # "remove data before saving" leaves it blank
+            or int(api.ListObjects.Count)
+        ):
+            return "yes"
+        return "no" if api.UsedRange.HasFormula is False else "maybe"  # None: some cells have one
     except Exception as e:  # noqa: BLE001
         logger.debug("Could not tell whether a sheet can bring data: {}", e)
-        return False
+        return "yes"
 
 
 def _ungroup_tabs(book: xw.Book, keep: str) -> None:
@@ -448,9 +450,9 @@ class ExcelRun:
         # Per-sheet populated counts captured at open (the template's cached values) —
         # the settle loop's "expected shape" for each selected sheet of the OPEN workbook.
         self.baseline_counts: dict[str, int] = {}
-        # Of the open workbook: worksheets nothing could fill (charts or pictures only), tabs
+        # Of the open workbook: worksheets that showed no value (see _brings_data), tabs
         # without cells (chart tabs), and which worksheets each included chart tab draws from.
-        self._pages_without_data: set[str] = set()
+        self._blank_at_opening: dict[str, str] = {}
         self._tabs_without_cells: set[str] = set()
         self._chart_tab_sources: dict[str, list[str]] = {}
         self._pivot_charts: set[str] = set()
@@ -908,10 +910,10 @@ class ExcelRun:
         }
         self._pivot_charts = {n for n in self._chart_tab_sources if _is_pivot_chart(_tab(book, n))}
         self.baseline_counts = _count_values_by_sheet(book, self._sheets_to_watch(sheet_names))
-        self._pages_without_data = {
-            name
+        self._blank_at_opening = {
+            name: _brings_data(book.sheets[name])
             for name in self._with_cells(sheet_names)
-            if not self.baseline_counts[name] and _nothing_to_fill(book.sheets[name])
+            if not self.baseline_counts[name]
         }
         self.settle_warnings = []  # per-workbook, like the baselines
         logger.info("Opening populated-cell baselines: {}", self.baseline_counts)
@@ -1170,8 +1172,9 @@ class ExcelRun:
             except Exception as e:  # noqa: BLE001 — never fail a run over selection tidy-up
                 logger.debug("Could not collapse selection on {!r}: {}", name, e)
 
-    def validate_sheets_not_empty(self, book: xw.Book, sheet_names: list[str]) -> None:
-        """Fail loudly when a selected sheet produced no data at all.
+    def validate_sheets_not_empty(self, book: xw.Book, sheet_names: list[str]) -> list[str]:
+        """Fail loudly when a selected sheet produced no data at all. Returns the warnings about
+        sheets that may be right without values.
 
         An all-empty used range means the refresh silently yielded nothing (add-in not
         loaded, no data access for this account, …) — shipping a blank report as
@@ -1180,6 +1183,7 @@ class ExcelRun:
         Charts and pictures excuse only a page that never had anything to fill (a GRAPHS
         sheet, a cover): a logo on a data sheet doesn't make up for the missing data.
         """
+        warnings: list[str] = []
         for name in self._with_cells(sheet_names):
             self._check_deadline(f"validating sheet {name}")
             sheet = book.sheets[name]
@@ -1188,8 +1192,17 @@ class ExcelRun:
                 continue
             drawn = _drawn_content(sheet.api)
             shows = ", ".join(f"{drawn.count(k)} {k}(s)" for k in dict.fromkeys(drawn))
-            if drawn and name in self._pages_without_data:
+            brings = self._blank_at_opening.get(name, "yes")
+            if drawn and brings == "no":
                 logger.info("Sheet {!r} has no cell values but shows {} — not empty", name, shows)
+                continue
+            if brings == "maybe" and not {"chart", "group"}.isdisjoint(drawn):
+                # A page of charts with, say, a heading formula: it was as blank as this when the
+                # workbook was saved, so nothing shows that data is missing. Not certain: say so.
+                warnings.append(
+                    f"sheet {name!r} has no cell values, only {shows} — sent anyway: its formulas "
+                    "showed nothing when the workbook was opened either"
+                )
                 continue
             left = f"no cell values, only {shows}" if drawn else "no cell values"
             raise ExcelJobError(
@@ -1198,6 +1211,7 @@ class ExcelRun:
                 "add-in list and whether the service account has access to the data source "
                 "(e.g. PI)."
             )
+        return warnings
 
     def scan_error_cells(
         self, book: xw.Book, sheet_names: list[str]

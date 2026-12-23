@@ -498,7 +498,8 @@ is not a failure. Stopping a run that is still waiting simply takes it out of th
 - **Fail if a sheet comes out empty** (on by default) — a run whose included sheet has no data
   fails loudly instead of emailing a blank report. A page that has nothing to fill — charts only,
   or a cover picture — is not "empty". A data sheet is, even when its logo or chart is still there;
-  so is a sheet with only a button.
+  so is a sheet with only a button. (Charts plus formulas that show nothing, before and after the
+  refresh: ReportFlow can't tell, so it sends the report with a warning.)
 - **Fail if a sheet has error cells (strict)** (off by default) — normally a report with Excel
   errors (`#REF!`, `#N/A`, …) is still **delivered**, and the errors are listed as a *warning* on the
   run. Tick this only if any error cell should fail the run instead.

@@ -209,7 +209,10 @@ def _build_workbook(
                 run._warn("; ".join(frozen))
             warnings.extend(frozen)
         if request.fail_if_sheet_empty:
-            run.validate_sheets_not_empty(book, names)
+            blank = run.validate_sheets_not_empty(book, names)
+            if blank:
+                run._warn("; ".join(blank))
+            warnings.extend(blank)
         pdf_paths: list[Path] = []
         pdf_sheets = [s.name for s in task.sheets if s.pdf]
         if pdf_sheets and task.output_pdf_path is not None:

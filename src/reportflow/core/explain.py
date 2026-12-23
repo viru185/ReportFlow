@@ -331,6 +331,13 @@ _WARNINGS: list[_Rule] = [
         "output",
     ),
     _rule(
+        r"sheet (?P<q>['\"])(?P<sheet>.+?)(?P=q) has no cell values, only .+ — sent anyway",
+        "“{sheet}” shows its charts but not one value: its formulas gave nothing.",
+        "Open the report and check that the charts are right. If this page is meant to look like "
+        "that, untick “Fail the run if an included sheet comes out empty” on the Advanced tab.",
+        "advanced",
+    ),
+    _rule(
         r"chart tab (?P<q>['\"])(?P<sheet>.+?)(?P=q) reads from sheet "
         r"(?P<p>['\"])(?P<source>.+?)(?P=p), which is not in the saved",
         "The chart “{sheet}” is broken in the Excel file in the output folder: the sheet it "

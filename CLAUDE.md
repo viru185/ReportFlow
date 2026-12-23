@@ -75,8 +75,9 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   how-to in the guide's `{#excelidentity}`.
 - **A sheet of charts only is not empty (0.17) — a data sheet with a logo is (0.17.1).** Drawings
   excuse a sheet without values only when nothing on it could have brought data when the workbook
-  was opened: no values, formulas, queries or tables (`worker/excel.py::_nothing_to_fill`, read at
+  was opened: no values, formulas, queries or tables (`worker/excel.py::_brings_data`, read at
   opening because freezing removes the formulas). Letting any drawing count emailed empty reports.
+  In doubt (charts, and formulas that showed nothing at opening either) it is sent with a warning.
 - **xlwings closes other people's Excel (0.17.1).** Its `Apps.cleanup` runs `taskkill` on every
   EXCEL.EXE whose window it can't see, after each quit()/kill() and at exit: parallel runs that are
   still starting, everyone else on the server. `worker/excel.py` replaces it on import. We end only
@@ -443,7 +444,6 @@ Repo: `github.com/viru185/ReportFlow` · Inno AppId `{7F3C6A20-9B4E-4E2A-9C1D-RE
   a callable's result is a finished sentence and is never formatted again (a sheet named
   "Unit {A}" emptied the dashboard, 0.17.1). Lists and alerts call `explain.run_or_raw`, so one
   odd run can't take the others with it.
-  alert steps the service appends after a run.
 - **Failure alerts (0.17):** `core/email/alerts.py` — scheduled runs only, FAILURE_STATUSES,
   the job's TEST recipients via `resolve_recipients(is_test=True)` (never production), same
   problem not repeated within 24 h, one "working again". State is only the run history: an
