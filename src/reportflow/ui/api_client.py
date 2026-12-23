@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from loguru import logger
@@ -24,6 +25,13 @@ def default_base_url() -> str:
         return load_config().ui.api_base_url
     except Exception:  # noqa: BLE001 — config may be missing/unreadable from the UI
         return "http://127.0.0.1:8787"
+
+
+def _job_path(name: str, tail: str = "") -> str:
+    """``/jobs/<name><tail>`` with the whole name quoted. Raw, a ``#`` cut the URL short and
+    ``%41`` became ``A``, so Delete on "Boiler#2" deleted the job "Boiler". The dots too:
+    httpx drops a path part that is just ``.`` or ``..``."""
+    return f"/jobs/{quote(name, safe='').replace('.', '%2E')}{tail}"
 
 
 class ApiClient:
@@ -102,29 +110,29 @@ class ApiClient:
         return self._request("GET", "/jobs")
 
     def get_job(self, name: str) -> dict:
-        return self._request("GET", f"/jobs/{name}")
+        return self._request("GET", _job_path(name))
 
     def create_job(self, job: dict) -> dict:
         return self._request("POST", "/jobs", json=job)
 
     def update_job(self, name: str, job: dict) -> dict:
-        return self._request("PUT", f"/jobs/{name}", json=job)
+        return self._request("PUT", _job_path(name), json=job)
 
     def delete_job(self, name: str) -> dict:
-        return self._request("DELETE", f"/jobs/{name}")
+        return self._request("DELETE", _job_path(name))
 
     def reorder_jobs(self, names: list[str]) -> dict:
         """Save the dashboard's order; ``names`` must name every job once (else 409)."""
         return self._request("POST", "/jobs/reorder", json={"names": names})
 
     def run_job(self, name: str) -> dict:
-        return self._request("POST", f"/jobs/{name}/run")
+        return self._request("POST", _job_path(name, "/run"))
 
     def dry_run_job(self, name: str) -> dict:
-        return self._request("POST", f"/jobs/{name}/dry-run")
+        return self._request("POST", _job_path(name, "/dry-run"))
 
     def set_job_stage(self, name: str, stage: str) -> dict:
-        return self._request("POST", f"/jobs/{name}/stage", json={"stage": stage})
+        return self._request("POST", _job_path(name, "/stage"), json={"stage": stage})
 
     # -- runs --
     def list_runs(self, job: str | None = None, limit: int = 50) -> list[dict]:
@@ -184,14 +192,16 @@ class ApiClient:
         return send
 
     def get_email_template(self, job_name: str) -> dict:
-        return self._request("GET", f"/jobs/{job_name}/email-template")
+        return self._request("GET", _job_path(job_name, "/email-template"))
 
     def check_email_template(self, path: str) -> dict:
         """Ask the service whether it can read + render a template file (ApiError if not)."""
         return self._request("POST", "/email/template-check", json={"path": path})
 
     def put_email_template(self, job_name: str, content: str) -> dict:
-        return self._request("PUT", f"/jobs/{job_name}/email-template", json={"content": content})
+        return self._request(
+            "PUT", _job_path(job_name, "/email-template"), json={"content": content}
+        )
 
     # -- settings / secrets / logs --
     def update_settings(self, sections: dict) -> dict:

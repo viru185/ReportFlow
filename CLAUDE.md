@@ -23,6 +23,8 @@ Single `src`-layout package `reportflow`, three entry points (see `pyproject.tom
 
 Flow: **UI → HTTP (localhost:8787) → Service → spawns one disposable Worker per run.**
 The UI never touches Excel or config directly — everything goes through `ui/api_client.py`.
+A job's name goes into a URL only through its `_job_path` (quoted whole): raw, Delete on the job
+"Boiler#2" deleted the job "Boiler" (0.17.1).
 The service writes `request.json`, the worker writes `result.json` (`core/ipc/contract.py`
 is the schema; it is the contract between the two processes — `WorkerRequest.workbooks`
 in, `WorkerResult.output_xlsx_paths` for local reports and `attachment_paths` for email out). Service and worker ship in one installer, so the
