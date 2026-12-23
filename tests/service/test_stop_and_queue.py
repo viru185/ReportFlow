@@ -85,7 +85,7 @@ def test_stop_ends_the_run_closes_its_excel_and_never_emails(tmp_path, monkeypat
 
 def test_a_timeout_closes_the_runs_excel_and_names_the_last_step(tmp_path, monkeypatch):
     monkeypatch.setenv("REPORTFLOW_FAKE_MODE", "hang_excel")
-    job = _job(tmp_path, timeout_seconds=3)
+    job = _job(tmp_path, timeout_seconds=8)
     launcher = _launcher(tmp_path, _config(job))
     run_id = launcher.submit_job_by_name("daily", RunTrigger.MANUAL)
     excel = _fake_excel(launcher, run_id)

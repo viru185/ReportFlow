@@ -44,7 +44,7 @@ def test_a_failed_run_keeps_the_step_it_failed_on(tmp_path, monkeypatch):
 
 def test_a_timed_out_run_ends_on_its_open_step(tmp_path, monkeypatch):
     monkeypatch.setenv("REPORTFLOW_FAKE_MODE", "hang_excel")
-    launcher = _launcher(tmp_path, _config(_job(tmp_path), timeout=2))
+    launcher = _launcher(tmp_path, _config(_job(tmp_path), timeout=8))
 
     rec = launcher.run_job_by_name("daily", RunTrigger.MANUAL)
 

@@ -239,7 +239,8 @@ def test_dry_run_completes_without_email(client):
     run_id = c.post("/jobs/daily/dry-run").json()["run_id"]
     assert _wait_done(c, run_id) == "success"
 
-    rec = c.get(f"/runs/{run_id}").json()
+    # The run is saved as finished first, its email note a moment later.
+    rec = _wait_for(lambda: (r := c.get(f"/runs/{run_id}").json())["email_note"] and r)
     assert rec["trigger"] == "dry_run"
     assert rec["email_sent"] is False
     assert rec["email_note"] == "not sent — build only"
