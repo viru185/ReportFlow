@@ -283,8 +283,16 @@ def test_a_clock_set_right_after_the_boot_does_not_start_the_report_again(
     assert starts == ["daily"] * starts_now
 
 
-def test_a_start_that_fails_at_once_is_in_the_history(tmp_path, monkeypatch, started):
-    config = _config(_job(tmp_path, schedule_crons=[FAR]))
+def test_a_start_that_fails_at_once_is_in_the_history_and_alerted(
+    tmp_path,
+    monkeypatch,
+    started,
+    smtp,  # noqa: F811
+):
+    """Also when the next one comes soon: that one will fail as well."""
+    handler, port = smtp
+    config = _config(_live_job(tmp_path), smtp_port=port)
+    config.jobs[0].schedule_crons = ["*/15 * * * *"]
     launcher = _launcher(tmp_path, config)
     service = started(launcher, config)
 
@@ -297,6 +305,8 @@ def test_a_start_that_fails_at_once_is_in_the_history(tmp_path, monkeypatch, sta
     assert run.status is RunStatus.FAILED and "No space left on device" in run.error_summary
     said = explain.run(run)
     assert said.headline == "ReportFlow couldn't start this report." and "Click Run" in said.todo
+    launcher.recovery_alerts.join(20)
+    assert len(handler.messages) == 1
 
     def closing(*args):
         raise ServiceClosingError("the ReportFlow service is stopping")

@@ -210,13 +210,14 @@ class SchedulerService:
             daemon=True,
         ).start()
 
-    def _report_missed(self, name: str, due: datetime, why: str) -> None:
+    def _report_missed(self, name: str, due: datetime, why: str, *, failed: bool = False) -> None:
+        """``failed``: ReportFlow was there and couldn't start it, so the next one may fail too."""
         try:
             coming = [t for j in self._triggers_of(name) if (t := j.next_run_time) is not None]
             # Every 15 minutes, on a computer that is off at night: "failed" and "working again"
             # every morning would teach people to ignore the alerts. Its history says it.
             soon = bool(coming) and min(coming) - due <= SOON
-            self.launcher.record_missed_start(name, due, why, alert=not soon)
+            self.launcher.record_missed_start(name, due, why, alert=failed or not soon)
         except Exception as e:  # noqa: BLE001
             logger.error("Could not record that {!r} didn't start at {}: {}", name, due, e)
 
@@ -335,4 +336,4 @@ class SchedulerService:
         except Exception as e:  # noqa: BLE001
             logger.error("Failed to launch scheduled job {!r}: {}", name, e)
             due = datetime.now(UTC).replace(second=0, microsecond=0)
-            self._report_missed(name, due, f"it {explain.NOT_STARTED}: {e}")
+            self._report_missed(name, due, f"it {explain.NOT_STARTED}: {e}", failed=True)
