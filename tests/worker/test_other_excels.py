@@ -244,6 +244,13 @@ def test_a_starting_excel_is_on_record_before_the_run_has_it(tmp_path, excels, m
 
 # -- real Excel ---------------------------------------------------------------------------
 
+ends_excel = pytest.mark.skipif(
+    not os.environ.get("REPORTFLOW_TEST_ENDS_EXCEL"),
+    reason="ends an Excel by force, and Excel then switches off the add-ins of whoever runs this "
+    "(File > Options > Add-ins > Manage: Disabled Items). To run it, set "
+    "REPORTFLOW_TEST_ENDS_EXCEL=1 and look there afterwards.",
+)
+
 # Excel is there, but the call that starts it doesn't come back: the run has no handle to it.
 _WORKER_THAT_STARTS_EXCEL = """
 import sys, time
@@ -261,12 +268,7 @@ ExcelRun(progress=Progress("r", Path(sys.argv[1]))).__enter__()
 
 
 @pytest.mark.excel
-@pytest.mark.skipif(
-    not os.environ.get("REPORTFLOW_TEST_ENDS_EXCEL"),
-    reason="ends Excel while it starts, and Excel then switches off the add-ins of whoever runs "
-    "this (File > Options > Add-ins > Manage: Disabled Items). To run it, set "
-    "REPORTFLOW_TEST_ENDS_EXCEL=1 and look there afterwards.",
-)
+@ends_excel
 def test_a_worker_ended_while_excel_starts_leaves_no_excel(tmp_path):
     from .test_worker_excel import _excel_pids
 
@@ -300,6 +302,7 @@ def test_a_worker_ended_while_excel_starts_leaves_no_excel(tmp_path):
 
 
 @pytest.mark.excel
+@ends_excel
 def test_another_persons_excel_survives_a_run(tmp_path):
     """Someone else's Excel with unsaved work. A second desktop stands in for the other
     person's session: as there, its windows can't be seen from here."""
@@ -326,10 +329,8 @@ def test_another_persons_excel_survives_a_run(tmp_path):
     desktop = win32service.CreateDesktop(name, 0, 0x10000000, None)  # GENERIC_ALL
     startup = win32process.STARTUPINFO()
     startup.lpDesktop = f"winsta0\\{name}"
-    # /safe: without add-ins. This Excel is killed at the end, and Excel blames that on the add-ins
-    # it had loaded: PI DataLink was switched off for whoever ran this test.
     pid = win32process.CreateProcess(
-        None, f'"{program}" /safe "{theirs}"', None, None, False, 0, None, None, startup
+        None, f'"{program}" /x "{theirs}"', None, None, False, 0, None, None, startup
     )[2]
 
     def their_workbook_is_open() -> bool:
