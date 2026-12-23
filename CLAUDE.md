@@ -437,7 +437,8 @@ Repo: `github.com/viru185/ReportFlow` · Inno AppId `{7F3C6A20-9B4E-4E2A-9C1D-RE
   the run as an OPEN step (state "running"). A stopping service must not send (it has seconds) and
   leaves the step open — a run cut off by an update or a Windows restart used to alert nobody. The
   next start sends every open one on a thread (`Launcher.recovery_alerts`), tries again while the
-  mail server can't be reached, and closes the ones with no point any more (`alerts.not_needed`).
+  mail server can't be reached, and closes the ones with no point any more (`alerts.not_needed`;
+  its two days count only since the service is up: a weekend switched off must not eat an alert).
   A run without an open step is never alerted later: history from 0.17.0 must stay quiet.
 - **A mail server can refuse SOME recipients (0.17.1).** `smtplib.sendmail` raises only when it
   refuses all of them; otherwise it RETURNS the refused ones. `send_message` passes them on —

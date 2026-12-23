@@ -95,11 +95,12 @@ def too_late(since: str | None) -> bool:
         return True
 
 
-def not_needed(record: RunRecord, history: Iterable[RunRecord]) -> str:
+def not_needed(record: RunRecord, history: Iterable[RunRecord], *, up_since: str = "") -> str:
     """Why an alert that had to wait has no point any more; "" when it still has.
-    ``history`` is the job's runs, newest first."""
+    ``history`` is the job's runs, newest first. ``up_since``: when this service started — the
+    time before that doesn't count, nobody could be told then."""
     step = owed(record)
-    if step is None or too_late(step.started):
+    if step is None or too_late(max(step.started, up_since)):
         return "it is more than two days old"
     runs = list(history)
     at = next((i for i, r in enumerate(runs) if r.run_id == record.run_id), len(runs))

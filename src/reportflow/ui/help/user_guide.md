@@ -700,8 +700,8 @@ runs every 15 minutes sends one alert, not dozens; a different problem alerts at
 Each alert shows in that run's steps (*Emailed a failure alert to 2 test people*). When ReportFlow
 or the server stops during a scheduled run, the alert waits there (*Emailing a failure alert…*)
 and goes out as soon as ReportFlow is running again and can reach the mail server — unless a later
-scheduled run worked, or more than two days have passed. Switch alerts off under File → Settings →
-Email → **Failure alerts**.
+scheduled run worked, or ReportFlow has been trying for two days. Switch alerts off under File →
+Settings → Email → **Failure alerts**.
 
 ### Sending logs to the developer {#exportlogs}
 

@@ -358,6 +358,7 @@ class Launcher:
         self._alerts_due = False  # there may be more of them: look (again)
         self._alerting = False  # that thread is at work
         self._missed_lock = threading.Lock()  # one record per missed start (record_missed_start)
+        self._up_since = datetime.now().isoformat(timespec="seconds")
         self._worker_command = worker_command
         self._cv = threading.Condition()
         self._slots: dict[str, _Slot] = {}
@@ -522,8 +523,9 @@ class Launcher:
                     f"Interrupted — the ReportFlow service stopped or restarted{at}. Nothing "
                     "was emailed; run it again."
                 )
-            if not alerts.too_late(record.started_at):
-                self._owe_alert(config, config.job(record.job_name), record)
+            # However long ago it started: like a missed start it is news today, the first time
+            # anybody could tell. (A power cut on Friday evening, back on Monday morning.)
+            self._owe_alert(config, config.job(record.job_name), record)
             self.run_store.upsert(record)
             recovered += 1
             logger.warning(
@@ -1241,7 +1243,7 @@ class Launcher:
             owed = alerts.owed(record) if record is not None else None
             if record is None or owed is None:
                 continue
-            if not config.jobs and not alerts.too_late(owed.started):
+            if not config.jobs and not alerts.too_late(max(owed.started, self._up_since)):
                 again = True  # no jobs at all: the settings can't be read (yet)
                 continue
             step, error = self._send_owed_alert(config, record, owed)
@@ -1265,7 +1267,8 @@ class Launcher:
     ) -> tuple[RunStep, Exception | None]:
         """Send it, or say why it is not needed any more."""
         job = config.job(record.job_name)
-        why = alerts.not_needed(record, self.run_store.list(record.job_name, limit=200))
+        history = self.run_store.list(record.job_name, limit=200)
+        why = alerts.not_needed(record, history, up_since=self._up_since)
         if not why:
             if job is None:
                 why = "the job was deleted"

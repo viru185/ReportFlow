@@ -247,20 +247,35 @@ def test_a_mail_server_that_says_no_is_not_asked_again(tmp_path):
     assert handler.envelopes == TESTERS  # asked once
 
 
-def test_a_run_from_before_the_update_or_long_ago_is_never_alerted(
+def test_a_run_from_before_the_update_is_never_alerted(
     tmp_path,
     smtp,  # noqa: F811
 ):
     handler, port = smtp
     config = _config(_live_job(tmp_path), smtp_port=port)
-    store = _launcher(tmp_path, config).run_store
-    _row(store, "old-version", owed=False)  # 0.17.0 ended it: no open step
-    _row(store, "killed", status=RunStatus.RUNNING, owed=False, hours_ago=60, steps=[])
+    _row(_launcher(tmp_path, config).run_store, "old-version", owed=False)  # 0.17.0 ended it
     launcher = _start(tmp_path, config)
     assert handler.messages == []
-    killed = launcher.run_store.get("killed")
-    assert killed is not None and killed.status is RunStatus.INTERRUPTED
-    assert alerts.owed(killed) is None
+    old = launcher.run_store.get("old-version")
+    assert old is not None and alerts.owed(old) is None
+
+
+@pytest.mark.parametrize("ended", ["power cut", "stopped"])
+def test_a_run_cut_off_on_friday_evening_is_news_on_monday_morning(
+    tmp_path,
+    smtp,  # noqa: F811
+    ended,
+):
+    """Like a start that was missed: the time nobody could be told doesn't count."""
+    handler, port = smtp
+    config = _config(_live_job(tmp_path), smtp_port=port)
+    store = _launcher(tmp_path, config).run_store
+    left = dict(status=RunStatus.RUNNING, owed=False, steps=[]) if ended == "power cut" else {}
+    _row(store, "cut1", hours_ago=62, **left)
+    launcher = _start(tmp_path, config)
+    stored = launcher.run_store.get("cut1")
+    assert stored is not None and stored.status is RunStatus.INTERRUPTED
+    assert handler.envelopes == [TESTERS] and _alert(launcher, "cut1").state == "ok"
 
 
 def test_two_runs_with_the_same_problem_are_one_email(
@@ -342,9 +357,14 @@ def test_alerts_wait_for_settings_that_cannot_be_read(
 
 def test_an_alert_does_not_wait_forever_for_the_settings(tmp_path):
     config = _config(_live_job(tmp_path))
-    _row(_launcher(tmp_path, config).run_store, "cut1", hours_ago=50)
     config.jobs = []
-    launcher = _start(tmp_path, config)
+    launcher = _launcher(tmp_path, config)
+    _row(launcher.run_store, "cut1", hours_ago=60)
+    launcher._up_since = _iso(47)
+    assert launcher._send_owed_once(first=True) is True  # try again later
+    assert _alert(launcher, "cut1").state == "running"
+    launcher._up_since = _iso(49)
+    assert launcher._send_owed_once(first=True) is False
     step = _alert(launcher, "cut1")
     assert (step.state, step.note) == ("stopped", "not sent — it is more than two days old")
 
@@ -400,7 +420,9 @@ def test_an_alert_that_waited_is_dropped_only_when_it_has_no_point_any_more():
     before = _run(6, RunStatus.INTERRUPTED, hours_ago=9, alerted=True)
     assert "already reported" in alerts.not_needed(record, [record, before])
     # Two days count from when it was found out — a start missed long ago is news today.
-    assert "two days old" in alerts.not_needed(_owed(5, hours_ago=6, waiting_since=49), [])
+    waited = _owed(5, hours_ago=60, waiting_since=60)
+    assert "two days old" in alerts.not_needed(waited, [], up_since=_iso(49))
+    assert alerts.not_needed(waited, [waited], up_since=_iso(1)) == ""  # it was switched off
     late = _owed(5, hours_ago=500, waiting_since=0)
     assert alerts.not_needed(late, [late]) == ""
 
