@@ -288,7 +288,9 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pyt
 
 - `-m "not excel"` is the CI/default suite. The `excel` marker means "needs a real local
   Excel install"; run `uv run pytest -m excel` locally when touching `worker/excel.py`
-  (~2 min, spawns real Excel).
+  (~2 min, spawns real Excel). Never let a test kill an Excel that has add-ins loaded: Excel then
+  puts them on its Disabled Items list, for the developer's own Excel too. Start it with `/safe`;
+  the one test that can't is skipped unless `REPORTFLOW_TEST_ENDS_EXCEL=1`.
 - UI tests are pytest-qt offscreen with a `FakeApi` stub (`tests/ui/test_ui.py`) — no
   service, no Excel. Service tests use `tests/service/fake_worker.py` (modes:
   success/fail/crash/hang/warn) and `aiosmtpd` for SMTP.
