@@ -4,6 +4,7 @@ it — and keeps trying while the mail server can't be reached."""
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta
@@ -227,6 +228,96 @@ def test_a_mail_server_that_hangs_does_not_hold_up_the_stop(tmp_path, monkeypatc
     assert _alert(launcher, "cut1").state == "running"
 
 
+def test_a_mail_server_that_may_have_the_alert_does_not_get_it_again(tmp_path, monkeypatch):
+    """A slow one took the email and answered too late: it got the same alert for two days."""
+    monkeypatch.setattr(launcher_module, "_ALERT_WAITS", (0.05,))
+
+    class _Silent(_Capture):
+        async def handle_DATA(self, server, session, envelope):
+            await super().handle_DATA(server, session, envelope)
+            server.transport.close()  # it has the message, and the answer never comes
+            return "250 OK"
+
+    handler, port = _Silent(), _free_port()
+    controller = Controller(handler, hostname="127.0.0.1", port=port)
+    controller.start()
+    try:
+        config = _config(_live_job(tmp_path), smtp_port=port)
+        _row(_launcher(tmp_path, config).run_store, "cut1")
+        launcher = _start(tmp_path, config)
+    finally:
+        controller.stop()
+    assert len(handler.messages) == 1
+    step = _alert(launcher, "cut1")
+    assert step.state == "failed" and "may have been sent" in step.note
+
+
+def test_one_error_does_not_end_the_trying(
+    tmp_path,
+    monkeypatch,
+    smtp,  # noqa: F811
+):
+    """The run history was locked for a moment, and every alert waited for the next restart."""
+    monkeypatch.setattr(launcher_module, "_ALERT_WAITS", (0.05,))
+    handler, port = smtp
+    config = _config(_live_job(tmp_path), smtp_port=port)
+    _row(_launcher(tmp_path, config).run_store, "cut1")
+    find, asked = RunStore.list_with_open_step, []
+
+    def locked_once(self, step):
+        asked.append(1)
+        if len(asked) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return find(self, step)
+
+    monkeypatch.setattr(RunStore, "list_with_open_step", locked_once)
+    launcher = _start(tmp_path, config)
+    assert len(handler.messages) == 1 and _alert(launcher, "cut1").state == "ok"
+
+
+def test_a_clock_years_behind_at_the_boot_does_not_drop_the_alert(
+    tmp_path,
+    monkeypatch,
+    smtp,  # noqa: F811
+):
+    """The step and the service's start both got 2009's date; then the network set the clock."""
+    handler, port = smtp
+    config = _config(_live_job(tmp_path), smtp_port=port)
+    launcher = _launcher(tmp_path, config)  # started a moment ago, whatever the clock said
+    _row(launcher.run_store, "cut1", hours_ago=24 * 365 * 17)
+    assert launcher._send_owed_once(first=True) is False
+    assert len(handler.messages) == 1 and _alert(launcher, "cut1").state == "ok"
+
+
+@pytest.mark.parametrize("why", ["the worker is gone", "Windows blocks it"])
+def test_a_run_reportflow_itself_could_not_start_is_alerted(
+    tmp_path,
+    monkeypatch,
+    smtp,  # noqa: F811
+    why,
+):
+    """An antivirus took the worker away: every report failed, and nobody was told."""
+    handler, port = smtp
+    config = _config(_live_job(tmp_path), smtp_port=port)
+    launcher = Launcher(
+        RunStore(tmp_path / "runs.db"),
+        lambda: config,
+        worker_command=[str(tmp_path / "gone.exe")],
+    )
+    if why == "Windows blocks it":
+
+        def blocked(*args, **kwargs):
+            raise PermissionError(13, "Access is denied")
+
+        monkeypatch.setattr(launcher_module.subprocess, "Popen", blocked)
+    record = launcher.run_job_by_name("daily", RunTrigger.SCHEDULED)
+    assert record.status is RunStatus.CRASHED
+    assert handler.envelopes == [TESTERS]  # the testers, never production
+    assert _alert(launcher, record.run_id).state == "ok"
+    launcher.run_job_by_name("daily", RunTrigger.MANUAL)
+    assert len(handler.messages) == 1  # someone was watching that one
+
+
 def test_a_mail_server_that_says_no_is_not_asked_again(tmp_path):
     class _NobodyHere(_Capture):
         async def handle_RCPT(self, server, session, envelope, address, rcpt_options):
@@ -360,10 +451,10 @@ def test_an_alert_does_not_wait_forever_for_the_settings(tmp_path):
     config.jobs = []
     launcher = _launcher(tmp_path, config)
     _row(launcher.run_store, "cut1", hours_ago=60)
-    launcher._up_since = _iso(47)
+    launcher._up_from = time.monotonic() - 47 * 3600
     assert launcher._send_owed_once(first=True) is True  # try again later
     assert _alert(launcher, "cut1").state == "running"
-    launcher._up_since = _iso(49)
+    launcher._up_from = time.monotonic() - 49 * 3600
     assert launcher._send_owed_once(first=True) is False
     step = _alert(launcher, "cut1")
     assert (step.state, step.note) == ("stopped", "not sent — it is more than two days old")

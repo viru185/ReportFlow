@@ -263,6 +263,32 @@ def test_a_name_that_is_taken_as_well_gets_a_number(tmp_path):
     ]
 
 
+def test_the_new_name_is_never_a_source_workbook(tmp_path):
+    """No output folder: the reports go where the workbooks are, and "Plan_<job name>.xlsx" is
+    just how people name those. The run failed there — or wrote over a third job's workbook."""
+
+    def beside(job, source):
+        return _site_job(
+            tmp_path,
+            job,
+            input_excel_path=tmp_path / source,
+            output_name="Action Plan",
+            output_dir=None,
+        )
+
+    config, launcher = _two(
+        tmp_path,
+        beside("Ashton", "Action Plan_Ashton.xlsx"),
+        beside("Upton", "Upton.xlsx"),
+        beside("Weston", "action plan_UPTON.xlsx"),
+    )
+    assert [names for names, _ in _prepared(launcher, config)] == [
+        ["Action Plan.xlsx"],
+        ["Action Plan_Upton_2.xlsx"],
+        ["Action Plan_Weston.xlsx"],
+    ]
+
+
 def test_a_very_long_path_gets_only_a_number(tmp_path):
     """Excel can't save to a path over 218 characters: the job's name must not cause that."""
     room = 218 - len(str(tmp_path / "out" / "_email.xlsx"))

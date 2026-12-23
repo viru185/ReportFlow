@@ -94,9 +94,16 @@ def _cells(match: re.Match[str]) -> str:
 
 # How the error of a scheduled start that never happened begins (Launcher.record_missed_start).
 MISSED_START = "missed start"
+NOT_STARTED = "could not be started"  # … when ReportFlow was there and failed to
 
 # Why a run failed — first match wins, so the specific comes before the general.
 _FAILURES: list[_Rule] = [
+    _rule(
+        rf"^{MISSED_START}\b.*{NOT_STARTED}",
+        "ReportFlow couldn't start this report.",
+        "Click Run on the job's card to try again. " + _EXPORT_LOGS,
+        "troubleshooting",
+    ),
     _rule(
         rf"^{MISSED_START}\b.*settings file",
         "This report didn't start: ReportFlow couldn't read its settings file when it was due.",
@@ -521,6 +528,13 @@ def email(note: str | None) -> Plain | None:
                 help="email",
             )
         return Plain(f"Emailed to {people}.", tone="success", help="email")
+    if note.startswith("failed") and "may have been sent" in note:  # sender.MaybeSentError
+        return Plain(
+            "The mail server didn't confirm the email in time, so it may or may not have arrived.",
+            "Ask one of the recipients before you run the job again: they could get it twice.",
+            "emailalerts",
+            "error",
+        )
     if note.startswith("failed"):
         return Plain(
             f"The email couldn't be sent: {_smtp_reason(note)}",

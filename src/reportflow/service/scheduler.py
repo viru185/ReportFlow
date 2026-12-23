@@ -22,10 +22,19 @@ from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
 from reportflow.core import cron as cron_rules
+from reportflow.core import explain
 from reportflow.core.config.models import AppConfig
 from reportflow.core.state import RunTrigger
-from reportflow.service.launcher import JobBusyError, Launcher
-from reportflow.service.missed_starts import BEAT, GRACE, AliveMark, EveryMinute, last_due
+from reportflow.service.launcher import JobBusyError, Launcher, ServiceClosingError
+from reportflow.service.missed_starts import (
+    BEAT,
+    GRACE,
+    LATE,
+    SOON,
+    AliveMark,
+    EveryMinute,
+    last_due,
+)
 
 # Nightly disk housekeeping (delete logs/runs past retention) — quiet hours.
 _MAINTENANCE_JOB_ID = "_reportflow_maintenance"
@@ -203,7 +212,11 @@ class SchedulerService:
 
     def _report_missed(self, name: str, due: datetime, why: str) -> None:
         try:
-            self.launcher.record_missed_start(name, due, why)
+            coming = [t for j in self._triggers_of(name) if (t := j.next_run_time) is not None]
+            # Every 15 minutes, on a computer that is off at night: "failed" and "working again"
+            # every morning would teach people to ignore the alerts. Its history says it.
+            soon = bool(coming) and min(coming) - due <= SOON
+            self.launcher.record_missed_start(name, due, why, alert=not soon)
         except Exception as e:  # noqa: BLE001
             logger.error("Could not record that {!r} didn't start at {}: {}", name, due, e)
 
@@ -272,6 +285,26 @@ class SchedulerService:
                 latest[name] = (due, aps_job.id)
         return [(name, due) for name, (due, _) in sorted(latest.items(), key=lambda x: x[1])]
 
+    def _triggers_of(self, name: str) -> list[Any]:
+        return [j for j in self._user_jobs() if j.id.rsplit("#", 1)[0] == name]
+
+    def _made_before(self, name: str) -> bool:
+        """Did the start that is due now happen already? Asked only when it comes late: a clock
+        that was hours behind after a boot and is set right brings the same minute twice."""
+        now = datetime.now(UTC)
+        try:
+            dues = [
+                last_due(j.trigger, now - GRACE - 2 * BEAT, now) for j in self._triggers_of(name)
+            ]
+            due = max((d for d in dues if d is not None), default=None)
+            if due is None or now - due < LATE:
+                return False
+            at = due.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
+            return bool(self.launcher.run_store.scheduled_since(name, at))
+        except Exception as e:  # noqa: BLE001 — rather twice than not at all
+            logger.error("Could not tell whether {!r} was started before: {}", name, e)
+            return False
+
     def _fire(self, name: str) -> None:
         # Two of a job's triggers can meet — e.g. weekly Monday 06:00 and monthly day 1 at
         # 06:00 on a Monday the 1st, or two custom crons. The editor refuses the clashes it
@@ -287,6 +320,9 @@ class SchedulerService:
                 )
                 return
             self._last_fired[name] = minute
+        if self._made_before(name):
+            logger.info("Job {!r} was already started for this moment — not again", name)
+            return
         # Recipients resolve from the job's CURRENT stage at fire time (testing -> test
         # recipients, live -> production), so promoting a job needs no re-scheduling.
         try:
@@ -294,5 +330,9 @@ class SchedulerService:
         except JobBusyError as e:
             # One run per job: a run that is still going (or stuck) is not doubled up.
             logger.warning("Skipped the scheduled start of {!r}: {}", name, e)
+        except ServiceClosingError as e:
+            logger.info("Scheduled start of {!r} left to the next start: {}", name, e)
         except Exception as e:  # noqa: BLE001
             logger.error("Failed to launch scheduled job {!r}: {}", name, e)
+            due = datetime.now(UTC).replace(second=0, microsecond=0)
+            self._report_missed(name, due, f"it {explain.NOT_STARTED}: {e}")

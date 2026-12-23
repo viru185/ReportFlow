@@ -154,6 +154,21 @@ def test_the_jobs_to_check_depend_on_the_version_before():
         assert weekday_note(jobs, seen=since) == ""
 
 
+def test_schedules_that_no_longer_run_are_named_too():
+    """ReportFlow 0.17.0 took "MON-" for Monday. Now the job just doesn't come."""
+    from reportflow.core import cron
+
+    rules = ["0 6 * * MON-", "0 6 * * *"]
+    job = {"name": "Weekly *A*", "schedule_crons": rules, "schedule_problems": cron.problems(rules)}
+    note = weekday_note([job], seen="0.17.0")
+    assert note.count("- **") == 1 and "These schedules don't run" in note
+    assert "MON" in note and "Check the days" not in note
+    dialog = WhatsNewDialog(note=note)
+    text = dialog.browser.toPlainText()
+    assert "Weekly *A*: " in text and cron.problems(rules)[0] in text
+    assert weekday_note([job], seen="0.17.1") == ""
+
+
 def test_the_jobs_to_check_are_not_lost_when_the_service_is_slow(qtbot, monkeypatch):
     """The window opens once: without the job list it waits for the next start."""
     from reportflow.ui.api_client import ApiError

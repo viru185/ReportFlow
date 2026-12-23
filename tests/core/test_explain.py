@@ -175,6 +175,11 @@ def test_warnings_drop_noise_and_repeat_nothing():
             "error",
         ),
         ("failed: [Errno 11001] getaddrinfo failed", "couldn't be found", "error"),
+        (
+            "failed: timed out — but it may have been sent all the same",
+            "may or may not have arrived",
+            "error",
+        ),
         ("not sent — no attachments selected", "nothing is ticked to attach", "warning"),
         ("not sent — build only", "Build only", "info"),
     ],

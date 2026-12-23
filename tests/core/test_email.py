@@ -244,7 +244,7 @@ def test_what_is_worth_another_try():
     """A failure alert that couldn't go out is tried again only when the mail server was away."""
     import smtplib
 
-    from reportflow.core.email.sender import worth_another_try
+    from reportflow.core.email.sender import MaybeSentError, worth_another_try
 
     away = [
         ConnectionRefusedError("nobody listening"),
@@ -262,6 +262,7 @@ def test_what_is_worth_another_try():
         ),
         smtplib.SMTPNotSupportedError("STARTTLS extension not supported by server."),
         ValueError("a broken group"),
+        MaybeSentError("timed out"),
     ]
     assert [worth_another_try(e) for e in away] == [True] * len(away)
     assert [worth_another_try(e) for e in no] == [False] * len(no)

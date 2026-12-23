@@ -184,7 +184,8 @@ outlined in red with the reason and Save waits — nothing is merged away silent
 also never starts a job twice in the same minute (e.g. weekly Monday + monthly day 1 on a Monday
 the 1st). A start that can't happen on time (the PC was off or asleep, the service was down) still
 happens up to 5 minutes late; later than that the report isn't made, and the missed start becomes
-a failed run: on the card, in the history and as a failure alert.
+a failed run: on the card, in the history and as a failure alert (no alert when the job's next
+start comes within the hour).
 
 **Email** — top to bottom: **Stage**, **Subject** (placeholders work here too, e.g.
 `Daily report — {date}`; **{ } Insert placeholder** beside it; a mistyped one such as `{dat}` is

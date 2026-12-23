@@ -255,13 +255,18 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   over 5 minutes late (the PC slept) and never sees one that fell due while the service was down:
   the report just didn't come. Both become a FAILED run at the time it was due
   (`Launcher.record_missed_start`, "missed start — …", no log, no steps) with the normal failure
-  alert — from the `EVENT_JOB_MISSED` listener, and from `catch_up` after start-up, which looks
+  alert (none when the next start comes within `SOON`: a 15-minute job on a PC that is off at night
+  would "fail" every morning) — from the `EVENT_JOB_MISSED` listener, and from `catch_up` after start-up, which looks
   back to the `state/scheduler.alive` mark (`service/missed_starts.py`). Reported, never run late.
   The internal once-a-minute heartbeat touches the mark and also keeps APScheduler's waits short:
   Windows doesn't count the hours asleep, so one long wait ended hours late. (Hence APScheduler's
   limit is 5 minutes plus that one.) Internal ids go in `_INTERNAL_JOB_IDS`. While the settings
   file can't be read there are no jobs: the look-back, the mark and owed alerts then wait for the
-  `rebuild` with the real ones.
+  `rebuild` with the real ones. A start that comes late asks the history first (`_made_before`):
+  a clock set right after a boot brings the same minute twice.
+- **A waiting alert is sent again only while the mail server can't have it (0.17.1).** Once it was
+  given the message (`MaybeSentError`: a timeout after DATA) it is over, or a slow server gets the
+  same email for two days.
 - **Inno Setup / ISPP:** a `{code:Fn}` scripted constant *must* be
   `function Fn(Param: String): String`. Any line whose first non-whitespace char is `#` is
   read as a preprocessor directive — never start a continuation line with `#13#10`.

@@ -24,6 +24,10 @@ GRACE = timedelta(minutes=5)
 # the computer is awake again, so APScheduler gets this much more: a start the computer was back
 # for in time must not count as missed.
 BEAT = timedelta(minutes=1)
+# A start made this long after its time is a late one (see ``SchedulerService._made_before``).
+LATE = timedelta(seconds=30)
+# A missed start is no reason for an email when the job's next one comes this soon after it.
+SOON = timedelta(hours=1)
 _MINUTE = timedelta(minutes=1)
 
 

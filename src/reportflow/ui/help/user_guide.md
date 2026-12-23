@@ -200,8 +200,9 @@ remove that time, and **Remove** to delete a whole schedule.
 - If the computer is off or asleep when a report is due, or ReportFlow isn't running, the report
   still starts if ReportFlow is back within 5 minutes. After that it isn't made late: the job's
   card and run history say that it didn't start, and its Test recipients get a
-  [failure alert](#failurealerts). Click **Run** if you still need it. To avoid this, leave the
-  computer on and turn off sleep in its Windows power settings.
+  [failure alert](#failurealerts) (not for a job that runs at least once an hour: the next report
+  comes soon). Click **Run** if you still need it. To avoid this, leave the computer on and turn
+  off sleep in its Windows power settings.
 - Two schedules may not fire at the same moment (e.g. Daily 06:00 and Sunday 06:00, or the same
   schedule added twice) — that would run the job twice. The later one is outlined in red with the
   reason, the Schedule tab gets a red dot, and Save waits until you fix it.

@@ -125,6 +125,11 @@ def test_smtp_connection(smtp: SmtpConfig, password: str | None = None) -> None:
             server.close()
 
 
+class MaybeSentError(smtplib.SMTPException):
+    """The connection broke after the mail server had been given the message: it may well have
+    taken it and only not said so in time. Sending again could mean the same email twice."""
+
+
 def send_message(smtp: SmtpConfig, message: EmailMessage, envelope_to: list[str]) -> dict[str, str]:
     """Send one message; returns the addresses the mail server refused, each with its answer
     ("550 5.1.1 user unknown") — empty when everybody got it.
@@ -146,7 +151,21 @@ def send_message(smtp: SmtpConfig, message: EmailMessage, envelope_to: list[str]
             server.ehlo()
         if smtp.username and password:
             server.login(smtp.username, password)
-        answers = server.sendmail(sender, envelope_to, message.as_string())
+        handed_over = False
+        give = server.data
+
+        def data(content: Any) -> tuple[int, bytes]:
+            nonlocal handed_over
+            handed_over = True
+            return give(content)
+
+        server.data = data  # type: ignore[assignment, method-assign]
+        try:
+            answers = server.sendmail(sender, envelope_to, message.as_string())
+        except (OSError, smtplib.SMTPServerDisconnected) as e:
+            if handed_over and not isinstance(e, smtplib.SMTPResponseException):
+                raise MaybeSentError(f"{e} — but it may have been sent all the same") from e
+            raise
     finally:
         try:
             server.quit()

@@ -20,6 +20,7 @@ from reportflow.core import explain, paths
 from reportflow.core.config.loader import save_config
 from reportflow.core.ipc.contract import RunStatus
 from reportflow.core.state import RunRecord, RunTrigger
+from reportflow.service.launcher import ServiceClosingError
 from reportflow.service.missed_starts import EveryMinute, last_due
 from reportflow.service.scheduler import SchedulerService
 
@@ -77,8 +78,8 @@ def _dealt_with(monkeypatch, launcher) -> list[str]:
     """Fills up with the jobs whose missed starts the launcher has seen to."""
     names, record = [], launcher.record_missed_start
 
-    def watched(name, *args):
-        record(name, *args)
+    def watched(name, *args, **kw):
+        record(name, *args, **kw)
         names.append(name)
 
     monkeypatch.setattr(launcher, "record_missed_start", watched)
@@ -205,7 +206,7 @@ def test_two_rules_that_meet_miss_one_start(tmp_path, started):
 def test_other_reports_start_on_time_while_a_missed_one_is_being_recorded(started, tmp_path):
     release, starts = threading.Event(), []
     launcher = SimpleNamespace(
-        record_missed_start=lambda *args: release.wait(20),
+        record_missed_start=lambda *args, **kw: release.wait(20),
         submit_job_by_name=lambda name, trigger: starts.append(name),
     )
     config = _config(_job(tmp_path, schedule_crons=[FAR]))
@@ -253,6 +254,80 @@ def test_a_clock_set_right_after_the_boot_is_no_false_alarm(tmp_path, monkeypatc
     service.scheduler.get_job("daily#0").modify(next_run_time=then)
     _wait(lambda: reported == ["daily"])
     assert [r.run_id for r in _runs(launcher)] == ["r1"]
+
+
+@pytest.mark.parametrize(("made_before", "starts_now"), [(timedelta(0), 0), (timedelta(1), 1)])
+def test_a_clock_set_right_after_the_boot_does_not_start_the_report_again(
+    tmp_path, started, made_before, starts_now
+):
+    """It was hours behind, and is set right minutes after a start that was made just before the
+    computer restarted: that start is due again, and in time. (Yesterday's run says nothing about
+    today's.)"""
+    due = _ago(minutes=2)
+    config = _config(_job(tmp_path, schedule_crons=[_daily(due)]))
+    launcher = _launcher(tmp_path, config)
+    starts: list[str] = []
+    launcher.submit_job_by_name = lambda name, trigger: starts.append(name)
+    made = RunRecord(
+        run_id="r1",
+        job_name="daily",
+        trigger=RunTrigger.SCHEDULED,
+        status=RunStatus.SUCCESS,
+        started_at=(due - made_before + timedelta(seconds=1)).isoformat(),
+    )
+    launcher.run_store.upsert(made)
+    service = started(launcher, config)
+    service.scheduler.get_job("daily#0").modify(next_run_time=due.astimezone())
+    _wait(lambda: service._last_fired)
+    time.sleep(0.3)
+    assert starts == ["daily"] * starts_now
+
+
+def test_a_start_that_fails_at_once_is_in_the_history(tmp_path, monkeypatch, started):
+    config = _config(_job(tmp_path, schedule_crons=[FAR]))
+    launcher = _launcher(tmp_path, config)
+    service = started(launcher, config)
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(launcher, "submit_job_by_name", full)
+    service._fire("daily")
+    (run,) = _runs(launcher)
+    assert run.status is RunStatus.FAILED and "No space left on device" in run.error_summary
+    said = explain.run(run)
+    assert said.headline == "ReportFlow couldn't start this report." and "Click Run" in said.todo
+
+    def closing(*args):
+        raise ServiceClosingError("the ReportFlow service is stopping")
+
+    monkeypatch.setattr(launcher, "submit_job_by_name", closing)
+    service._last_fired.clear()
+    service._fire("daily")  # the next start of the service looks for this one
+    assert len(_runs(launcher)) == 1
+
+
+@pytest.mark.parametrize(("rule", "told"), [("*/15 * * * *", False), ("daily", True)])
+def test_no_email_about_a_missed_start_when_the_next_one_comes_soon(
+    tmp_path,
+    started,
+    smtp,  # noqa: F811
+    rule,
+    told,
+):
+    """Every 15 minutes, on a computer that is off at night: "failed" and "working again" every
+    morning. The history has it either way."""
+    handler, port = smtp
+    config = _config(_live_job(tmp_path), smtp_port=port)
+    due = _ago(hours=2)
+    config.jobs[0].schedule_crons = [_daily(due) if rule == "daily" else rule]
+    launcher = _launcher(tmp_path, config)
+    service = started(launcher, config)
+    service._report_missed("daily", due.astimezone() if told else _ago(minutes=9).astimezone(), "x")
+    launcher.recovery_alerts.join(20)
+    (run,) = _runs(launcher)
+    assert run.status is RunStatus.FAILED and len(handler.messages) == int(told)
+    assert bool(run.steps) is told
 
 
 def test_a_start_that_waits_survives_saving_a_job(tmp_path, started):

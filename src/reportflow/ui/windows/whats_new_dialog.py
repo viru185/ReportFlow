@@ -73,22 +73,32 @@ def should_show_after_update(*, installed: str = about.VERSION, has_jobs: bool) 
 
 
 def weekday_note(jobs: Iterable[dict[str, Any]], *, seen: object) -> str:
-    """The jobs whose schedule gives weekdays as numbers, for the first look after an update from
-    ``seen`` (None = before 0.16), with the days they run on now; "" when there is nothing to
-    check. 0.17.1 moved the numbers to their usual meaning, and a job whose numbers had been
-    set to fit the old one changes its days without any other sign."""
+    """What to check in the custom schedules, for the first look after an update from ``seen``
+    (None = before 0.16); "" when there is nothing. 0.17.1 moved the weekday numbers to their
+    usual meaning, and a job whose numbers had been set to fit the old one changes its days
+    without any other sign. And a rule that can't be right ("MON-") was guessed at before: now
+    it is skipped until someone corrects it."""
     if seen and [int(n) for n in re.findall(r"\d+", base_version(str(seen)))] >= [0, 17, 1]:
         return ""
-    found = []
+    found, skipped = [], []
     for job in jobs:
         name = _MARKDOWN.sub(r"\\\g<0>", " ".join(str(job.get("name", "")).split()))  # as typed
         for cron in job.get("schedule_crons") or []:
             if days := cron_rules.numbered_days(cron):
                 found.append(f"- **{name}**: {days} (`{cron}`)")
-    if not found:
-        return ""
-    return "\n".join(
-        [
+        for problem in job.get("schedule_problems") or []:
+            skipped.append(f"- **{name}**: " + _MARKDOWN.sub(r"\\\g<0>", str(problem)))
+    note = []
+    if skipped:
+        note += [
+            "## These schedules don't run\n",
+            "ReportFlow now skips a custom schedule it can't read, where it used to guess. Edit "
+            "the job and correct it on the Schedule tab:\n",
+            *skipped,
+            "",
+        ]
+    if found:
+        note += [
             "## Check the days of these jobs\n",
             "Weekday numbers in a custom schedule now mean what they mean everywhere else: 0 or 7 "
             "is Sunday, 1 is Monday. Up to ReportFlow 0.17.0, 0 was Monday, so every number was a "
@@ -97,7 +107,7 @@ def weekday_note(jobs: Iterable[dict[str, Any]], *, seen: object) -> str:
             "\nNot the days you want? Edit the job and write them as names on the Schedule tab, "
             "for example `0 6 * * MON-FRI`.\n",
         ]
-    )
+    return "\n".join(note)
 
 
 class WhatsNewDialog(QDialog):

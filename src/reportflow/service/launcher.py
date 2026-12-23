@@ -27,9 +27,9 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 from functools import partial
 from pathlib import Path
@@ -237,10 +237,15 @@ _LONGEST_PATH = 218  # Excel can't save to a longer one
 
 
 def _keep_apart(
-    job: JobConfig, outputs: list[tuple[Path, Path | None]], held: Mapping[str, str]
+    job: JobConfig,
+    outputs: list[tuple[Path, Path | None]],
+    held: Mapping[str, str],
+    jobs: Iterable[JobConfig] = (),
 ) -> tuple[list[tuple[Path, Path | None]], frozenset[str], list[str]]:
     """``outputs`` without a file another run is going to write (``held``: its key -> that
     run's job). A workbook whose names are taken gets ``_<job name>`` added, then ``_2``…
+    — never the name of a source workbook of any of ``jobs``: reports can go to the folder
+    the workbooks are in, and "Plan_Boiler.xlsx" may well be the job Boiler's own.
 
     Returns the paths to use, the key of every file they lead to, and one run warning per
     other job (``explain`` says it plainly). Nothing held: the paths exactly as they came."""
@@ -254,7 +259,8 @@ def _keep_apart(
         clash = next((f for f in _files_written(wb, xlsx, pdf) if _file_key(f) in held), None)
         if clash is None:
             continue
-        taken = set(held).union(*keys)
+        sources = (_file_key(w.input_excel_path) for j in (job, *jobs) for w in j.workbooks)
+        taken = set(held).union(sources, *keys)
         stem, n = f"{xlsx.stem}_{sanitize_file(job.name)}", 1
         while True:
             name = stem if n == 1 else f"{stem}_{n}"
@@ -358,7 +364,7 @@ class Launcher:
         self._alerts_due = False  # there may be more of them: look (again)
         self._alerting = False  # that thread is at work
         self._missed_lock = threading.Lock()  # one record per missed start (record_missed_start)
-        self._up_since = datetime.now().isoformat(timespec="seconds")
+        self._up_from = time.monotonic()
         self._worker_command = worker_command
         self._cv = threading.Condition()
         self._slots: dict[str, _Slot] = {}
@@ -536,10 +542,12 @@ class Launcher:
         self._send_owed_alerts_soon()
         return recovered
 
-    def record_missed_start(self, name: str, due: datetime, why: str) -> None:
+    def record_missed_start(
+        self, name: str, due: datetime, why: str, *, alert: bool = True
+    ) -> None:
         """A scheduled start that never happened becomes a failed run of its own, so it shows on
-        the job's card and in its history, and its Test recipients are told. Until 0.17.1 the
-        report just didn't come."""
+        the job's card and in its history, and its Test recipients are told (unless not
+        ``alert``: the next one comes soon anyway). Until 0.17.1 the report just didn't come."""
         config = self.get_config()
         job = config.job(name)
         if job is None:
@@ -562,7 +570,8 @@ class Launcher:
             since = self.run_store.scheduled_since(job.name, started_at)
             if any(r.started_at == started_at or not explain.never_started(r) for r in since):
                 return
-            self._owe_alert(config, job, record)
+            if alert:
+                self._owe_alert(config, job, record)
             self.run_store.upsert(record)
         logger.warning("Job {!r}, run {}: {}", job.name, record.run_id, record.error_summary)
         self._send_owed_alerts_soon()
@@ -697,7 +706,7 @@ class Launcher:
             now = datetime.now()
             run_dir = paths.run_dir(run_id)
             run_dir.mkdir(parents=True, exist_ok=True)
-            outputs, warnings = self._reserve_outputs(slot, job, now)
+            outputs, warnings = self._reserve_outputs(slot, config, job, now)
             request = self._build_request(config, job, run_id, run_dir, outputs, is_test=is_test)
             record = RunRecord(
                 run_id=run_id,
@@ -716,7 +725,7 @@ class Launcher:
         return slot, request, record
 
     def _reserve_outputs(
-        self, slot: _Slot, job: JobConfig, now: datetime
+        self, slot: _Slot, config: AppConfig, job: JobConfig, now: datetime
     ) -> tuple[list[tuple[Path, Path | None]], list[str]]:
         """This run's output paths, its alone until ``_forget``, and what to tell about them.
 
@@ -732,7 +741,7 @@ class Launcher:
                 if other is not slot
                 for key in other.outputs
             }
-            outputs, slot.outputs, warnings = _keep_apart(job, outputs, held)
+            outputs, slot.outputs, warnings = _keep_apart(job, outputs, held, config.jobs)
         for warning in warnings:
             logger.warning("Run {} ({!r}): {}", slot.run_id, job.name, warning)
         return outputs, warnings
@@ -762,12 +771,22 @@ class Launcher:
             self._execute(config, job, request, record, slot)
         except Exception as e:  # noqa: BLE001 — background thread must not die silently
             logger.exception("Run {} crashed in launcher: {}", request.run_id, e)
-            record.status = RunStatus.CRASHED
-            record.error_summary = f"launcher error: {e}"[:500]
-            record.finished_at = datetime.now().isoformat(timespec="seconds")
-            self.run_store.upsert(record)
+            self._record_crash(config, job, record, f"launcher error: {e}")
         finally:
             self._forget(slot)
+
+    def _record_crash(
+        self, config: AppConfig, job: JobConfig, record: RunRecord, what: str
+    ) -> None:
+        """A run this service could not even start (or lost). Told like any other failure: when
+        an antivirus takes the worker away, every report fails here."""
+        record.status = RunStatus.CRASHED
+        record.error_summary = what[:500]
+        record.finished_at = datetime.now().isoformat(timespec="seconds")
+        if alerts.owed(record) is None:
+            self._owe_alert(config, job, record, waits=self._closing)
+        self.run_store.upsert(record)
+        self._maybe_alert(config, job, record)
 
     def _record_not_started(
         self, config: AppConfig, job: JobConfig, record: RunRecord, slot: _Slot
@@ -871,10 +890,7 @@ class Launcher:
                 else (f"worker executable not found: {command[0]} — reinstall ReportFlow ({e})")
             )
             logger.error("Run {}: {}", request.run_id, detail)
-            record.status = RunStatus.CRASHED
-            record.error_summary = detail[:500]
-            record.finished_at = datetime.now().isoformat(timespec="seconds")
-            self.run_store.upsert(record)
+            self._record_crash(config, job, record, detail)
             return
         with self._cv:
             slot.proc = proc
@@ -1194,6 +1210,13 @@ class Launcher:
         return step, error
 
     # -- alerts that had to wait -------------------------------------------------------
+    @property
+    def _up_since(self) -> str:
+        """When this service started, by the clock as it is now: at a boot it can be years off,
+        and is set right a moment later."""
+        up = timedelta(seconds=time.monotonic() - self._up_from)
+        return (datetime.now() - up).isoformat(timespec="seconds")
+
     def _send_owed_alerts_soon(self) -> None:
         """Send every alert still owed (``_owe_alert``), on a thread of its own."""
         with self._cv:
@@ -1218,10 +1241,10 @@ class Launcher:
                     self._alerting = False
                     return
                 self._alerts_due = False
-            again = False
             try:
                 again = self._send_owed_once(first=tries == 0)
-            except Exception as e:  # noqa: BLE001 — the next start tries again
+            except Exception as e:  # noqa: BLE001 — e.g. the run history is locked just now
+                again = True
                 logger.error("Could not send the failure alerts that are waiting: {}", e)
             if again:
                 wait = _ALERT_WAITS[min(tries, len(_ALERT_WAITS) - 1)]
