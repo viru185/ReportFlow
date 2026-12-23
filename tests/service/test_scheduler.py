@@ -60,6 +60,23 @@ def test_weekday_numbers_start_the_job_on_the_standard_days():
         service.shutdown()
 
 
+def test_the_log_names_the_days_of_weekday_numbers():
+    """They moved a day with 0.17.1. A job whose numbers had been set to fit 0.17.0 changes its
+    days, and on a server nobody opens the app: its log has to say so."""
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lines.append, format="{level} {message}")
+    try:
+        service = _rebuilt(weekday=["0 6 * * 0-4", "0 7 * * MON-FRI"], other=["0 6 1-5 * *"])
+        service.shutdown()
+    finally:
+        logger.remove(sink)
+    [line] = [line for line in lines if "runs on" in line]
+    assert line.startswith("INFO Job 'weekday': '0 6 * * 0-4' runs on Mon, Tue, Wed, Thu, Sun (")
+    assert "up to version 0.17.0, 0 was Monday" in line
+
+
 def test_a_rule_that_cant_run_is_logged_and_skipped_while_the_others_run():
     from loguru import logger
 

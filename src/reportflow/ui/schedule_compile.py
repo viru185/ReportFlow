@@ -251,7 +251,9 @@ def describe_rule(rule: ScheduleRule) -> str:
     if rule.kind == "monthly":
         days = ", ".join(str(d) for d in rule.month_days)
         return f"Monthly day {days} at {times}"
-    return "Cron: " + "; ".join(rule.crons)
+    # Numbers with their days: up to 0.17.0 they meant the day after.
+    named = [(cron, cron_rules.numbered_days(cron)) for cron in rule.crons]
+    return "Cron: " + "; ".join(f"{cron} ({days})" if days else cron for cron, days in named)
 
 
 def describe(crons: list[str]) -> str:

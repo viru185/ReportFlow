@@ -1041,9 +1041,15 @@ class MainWindow(QMainWindow):
         (no job list yet) it waits for the next start rather than guess."""
         if not self._connected:
             return
+        seen = whats_new_dialog.recall(whats_new_dialog.SEEN_KEY)
+        try:
+            jobs = self._api.list_jobs()
+        except ApiError:
+            return  # the next start, too: it must be able to name the jobs to check
         if not whats_new_dialog.should_show_after_update(has_jobs=self._job_count > 0):
             return
-        dialog = whats_new_dialog.WhatsNewDialog(self)
+        note = whats_new_dialog.weekday_note(jobs, seen=seen)
+        dialog = whats_new_dialog.WhatsNewDialog(self, note=note)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()  # window-modal, but no nested event loop at startup
 

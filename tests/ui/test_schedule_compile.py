@@ -238,6 +238,14 @@ def test_a_custom_rule_is_kept_as_typed_and_refused_when_it_cant_run():
         compile_rules([ScheduleRule(kind="cron", crons=[*good, "0 25 * * *"])])
 
 
+def test_the_description_names_the_days_of_weekday_numbers():
+    """They moved a day with 0.17.1, and "0-4" alone doesn't tell anybody which days it means."""
+    assert describe(["0 6 * * 0-4"]) == "Cron: 0 6 * * 0-4 (Mon, Tue, Wed, Thu, Sun)"
+    mixed = ["0 6 1-7 * 1", "0 7 last * *", "0 8 * * MON-FRI/2"]
+    assert describe(mixed) == "Cron: 0 6 1-7 * 1 (Mon); 0 7 last * *; 0 8 * * MON-FRI/2"
+    assert compile_rules(parse_crons(["0 6 * * 0-4"])) == ["0 6 * * 0-4"]  # only shown
+
+
 def test_a_page_pasted_by_mistake_lists_only_its_first_problems():
     assert problem_lines(["a", "b"]) == "a\nb"
     lines = problem_lines([str(i) for i in range(2000)]).splitlines()

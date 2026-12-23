@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from apscheduler.triggers.cron import CronTrigger
 
-from reportflow.core.cron import parse, problems, visible
+from reportflow.core.cron import numbered_days, parse, problems, visible
 
 WEEKDAYS = "mon,tue,wed,thu,fri"
 
@@ -209,6 +209,29 @@ def test_a_day_that_never_comes_is_refused(expr):
 def test_a_day_that_comes_now_and_then_is_fine(expr):
     trigger = CronTrigger(**parse(expr)._asdict())
     assert trigger.get_next_fire_time(None, datetime(2027, 1, 1).astimezone())
+
+
+@pytest.mark.parametrize(
+    ("expr", "days"),
+    [
+        ("0 6 * * 0-4", "Mon, Tue, Wed, Thu, Sun"),  # ran Monday to Friday up to 0.17.0
+        ("0 6 * * 1", "Mon"),
+        ("0 6 1-7 * 7", "Sun"),
+        ("0 6 * * */2", "Tue, Thu, Sat, Sun"),
+        ("0 6 * * MON,5", "Mon, Fri"),
+        ("0 6 * * 6;0", "Sat, Sun"),
+        # Nothing moved in these, or it is plain to see what they mean.
+        ("0 6 * * 0-6", ""),
+        ("0 6 * * *", ""),
+        ("0 6 1-5 * *", ""),
+        ("0 6 * * MON-FRI", ""),
+        ("0 6 * * MON#1", ""),
+        ("0 6 * * 8", ""),  # can't run: its problem is shown instead
+        ("0 6 *", ""),
+    ],
+)
+def test_the_days_of_weekday_numbers_can_be_shown(expr, days):
+    assert numbered_days(expr) == days
 
 
 def test_visible_drops_only_what_nobody_can_see():

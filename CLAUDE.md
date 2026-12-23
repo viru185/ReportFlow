@@ -201,7 +201,9 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   the one way to a trigger. Rules are checked where they are written — the editor and the
   create/update calls, only rules new to the job — never in `JobConfig`: it also validates the
   file at start-up, where one bad rule would drop every job. A saved bad rule is skipped and shown
-  on the job's card (`schedule_problems`).
+  on the job's card (`schedule_problems`). Because the numbers moved a day in 0.17.1,
+  `cron.numbered_days` puts their days in words into the editor's overview, service.log and, once
+  after that update, a list of the jobs at the top of What's new (`weekday_note`).
 - **Duplicate / editor round-trip guard.** `tests/ui/test_ui.py::_every_field_job` sets every
   `JobConfig` field and asserts Duplicate and an open-and-save round trip lose nothing. A new
   JobConfig field must be added there (the test fails until it is) — that's the point.

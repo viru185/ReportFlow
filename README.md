@@ -174,8 +174,9 @@ has a quiet **Remove**, and a **⠿** grip beside its kind to drag it into place
 a custom rule keeps its place when the job is reopened. The summary above the cards says when the job runs, and turns amber with
 the reason when a rule can't be used. Custom rules are standard cron (weekday 0 or 7 = Sunday,
 1 = Monday), except that a day of the month and a weekday must both match; one that can't run is
-refused with what to write instead, and a job that already has one says so on its card. Two rules
-that would start the job at the same moment
+refused with what to write instead, and a job that already has one says so on its card. The
+summary names the days that weekday numbers stand for. Two rules that would start the job at the
+same moment
 (the same rule twice, or Daily 06:00 and Sunday 06:00) are caught as you edit: the later card is
 outlined in red with the reason and Save waits — nothing is merged away silently. The service
 also never starts a job twice in the same minute (e.g. weekly Monday + monthly day 1 on a Monday

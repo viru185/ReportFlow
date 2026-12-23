@@ -5,19 +5,24 @@ bundled with it (CHANGELOG.md is regenerated after each build, so a bundled copy
 always be one release behind). A test keeps its newest entry in step with pyproject.toml.
 
 The window also opens once by itself the first time a new version runs (see
-:func:`should_show_after_update`).
+:func:`should_show_after_update`), then with a list of the jobs to check when the update moved
+their days (:func:`weekday_note`).
 """
 
 from __future__ import annotations
 
 import re
+import string
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QTextBrowser, QVBoxLayout, QWidget
 
 from reportflow import __about__ as about
+from reportflow.core import cron as cron_rules
 from reportflow.ui.feedback import recall, remember, restore_geometry, save_geometry
 from reportflow.ui.kit import Button
 from reportflow.ui.windows.help_dialog import style_document
@@ -25,6 +30,7 @@ from reportflow.ui.windows.help_dialog import style_document
 NOTES_PATH = Path(__file__).resolve().parents[1] / "help" / "whats_new.md"
 SEEN_KEY = "whats_new/seen"
 _VERSION_HEADING = re.compile(r"^## (\d+(?:\.\d+)*)\s*$", re.MULTILINE)
+_MARKDOWN = re.compile(f"[{re.escape(string.punctuation)}]")
 
 
 def base_version(version: str) -> str:
@@ -66,8 +72,37 @@ def should_show_after_update(*, installed: str = about.VERSION, has_jobs: bool) 
     return bool(seen) or has_jobs
 
 
+def weekday_note(jobs: Iterable[dict[str, Any]], *, seen: object) -> str:
+    """The jobs whose schedule gives weekdays as numbers, for the first look after an update from
+    ``seen`` (None = before 0.16), with the days they run on now; "" when there is nothing to
+    check. 0.17.1 moved the numbers to their usual meaning, and a job whose numbers had been
+    set to fit the old one changes its days without any other sign."""
+    if seen and [int(n) for n in re.findall(r"\d+", base_version(str(seen)))] >= [0, 17, 1]:
+        return ""
+    found = []
+    for job in jobs:
+        name = _MARKDOWN.sub(r"\\\g<0>", " ".join(str(job.get("name", "")).split()))  # as typed
+        for cron in job.get("schedule_crons") or []:
+            if days := cron_rules.numbered_days(cron):
+                found.append(f"- **{name}**: {days} (`{cron}`)")
+    if not found:
+        return ""
+    return "\n".join(
+        [
+            "## Check the days of these jobs\n",
+            "Weekday numbers in a custom schedule now mean what they mean everywhere else: 0 or 7 "
+            "is Sunday, 1 is Monday. Up to ReportFlow 0.17.0, 0 was Monday, so every number was a "
+            "day later. These jobs use numbers and now run on:\n",
+            *found,
+            "\nNot the days you want? Edit the job and write them as names on the Schedule tab, "
+            "for example `0 6 * * MON-FRI`.\n",
+        ]
+    )
+
+
 class WhatsNewDialog(QDialog):
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, note: str = "") -> None:
+        """``note`` (Markdown) goes between the title and the newest version."""
         super().__init__(parent)
         self.setWindowTitle(f"What's new in {about.NAME}")
         self.resize(760, 680)
@@ -76,7 +111,8 @@ class WhatsNewDialog(QDialog):
         self.browser = QTextBrowser()
         self.browser.setObjectName("helpBrowser")  # the Help guide's look
         self.browser.setOpenExternalLinks(True)
-        self.browser.setMarkdown(load_notes())
+        title, *versions = load_notes().split("\n## ")
+        self.browser.setMarkdown("\n## ".join([f"{title}\n{note}" if note else title, *versions]))
         doc = self.browser.document()
         doc.setDocumentMargin(24)
         style_document(doc)

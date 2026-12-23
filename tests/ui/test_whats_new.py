@@ -10,6 +10,7 @@ from reportflow.ui.windows.whats_new_dialog import (
     base_version,
     load_notes,
     note_versions,
+    weekday_note,
 )
 from reportflow.ui.windows.whats_new_dialog import (
     should_show_after_update as real_should_show,  # the conftest switches it off
@@ -100,6 +101,84 @@ def test_it_opens_by_itself_after_an_update(qtbot, monkeypatch):
     assert dialog is not None and dialog.isVisible()
     assert calls == [{"has_jobs": window._job_count > 0}]
     dialog.close()
+
+
+def _opened_after_update(qtbot, monkeypatch, api, *, seen):
+    """What the window that opens by itself says, updated from version ``seen``."""
+    from reportflow.ui.windows.main_window import MainWindow
+
+    monkeypatch.setattr(whats_new_dialog, "should_show_after_update", lambda **_k: True)
+    remember(SEEN_KEY, seen)
+    window = MainWindow(api)
+    qtbot.addWidget(window)
+    window._whats_new_after_update()
+    dialog = window.findChild(WhatsNewDialog)
+    text = dialog.browser.toPlainText() if dialog else None
+    if dialog:
+        dialog.close()
+    window.close()
+    remember(SEEN_KEY, None)
+    return text
+
+
+def test_an_update_names_the_jobs_whose_weekday_numbers_moved(qtbot, monkeypatch):
+    """0.17.1 made 0 Sunday. A job whose numbers had been set to fit 0.17.0 changes its days:
+    its owner must hear it from the app, by the job's name."""
+    from .test_ui import _sample_job_dict
+
+    def job(name, *crons):
+        return dict(_sample_job_dict(), name=name, schedule_crons=list(crons))
+
+    odd = "Boiler *2* <b>_x_</b> [a](b)"  # a name is text, whatever Markdown makes of it
+    jobs = [job("Weekday report", "0 6 * * 0-4"), job(odd, "0 6 * * *", "0 7 1-7 * 1")]
+    jobs += [job("Named days", "0 6 * * MON-FRI"), job("Every day", "0 6 * * 0-6")]
+    text = _opened_after_update(qtbot, monkeypatch, FakeApi(jobs=jobs), seen="0.17.0")
+    first, rest = text.split("Not the days you want?")
+    assert "What's new in ReportFlow\nCheck the days of these jobs\n" in first
+    assert "Weekday report: Mon, Tue, Wed, Thu, Sun (0 6 * * 0-4)" in first
+    assert f"{odd}: Mon (0 7 1-7 * 1)" in first
+    assert "Named days" not in first and "Every day" not in first
+    assert "Stop a running job." in rest  # the notes follow, whole
+
+    plain = _opened_after_update(qtbot, monkeypatch, FakeApi(jobs=jobs[2:]), seen="0.17.0")
+    assert "Check the days" not in plain and "Stop a running job." in plain
+    later = _opened_after_update(qtbot, monkeypatch, FakeApi(jobs=jobs), seen="0.17.1")
+    assert "Check the days" not in later
+
+
+def test_the_jobs_to_check_depend_on_the_version_before():
+    jobs = [{"name": "a", "schedule_crons": ["0 6 * * 1"]}]
+    for before in (None, "0.16.0", "0.17.0"):  # None: an update from before 0.16
+        assert "**a**: Mon (`0 6 * * 1`)" in weekday_note(jobs, seen=before)
+    for since in ("0.17.1", "0.17.10", "0.18.0", "1.0"):
+        assert weekday_note(jobs, seen=since) == ""
+
+
+def test_the_jobs_to_check_are_not_lost_when_the_service_is_slow(qtbot, monkeypatch):
+    """The window opens once: without the job list it waits for the next start."""
+    from reportflow.ui.api_client import ApiError
+
+    class Slow(FakeApi):
+        calls = 0
+
+        def list_jobs(self):
+            self.calls += 1
+            if self.calls > 1:  # the dashboard has its jobs, this one times out
+                raise ApiError("timed out")
+            return super().list_jobs()
+
+    shown = []
+    monkeypatch.setattr(
+        whats_new_dialog, "should_show_after_update", lambda **_k: shown.append(1) or True
+    )
+    from reportflow.ui.windows.main_window import MainWindow
+
+    window = MainWindow(Slow())
+    qtbot.addWidget(window)
+    window._whats_new_after_update()
+    assert window.findChild(WhatsNewDialog) is None
+    assert shown == []  # not asked, so not recorded as seen
+    window.close()
 
 
 def test_without_the_service_it_waits_for_the_next_start(qtbot, monkeypatch):

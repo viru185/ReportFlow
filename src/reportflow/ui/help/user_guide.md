@@ -175,7 +175,8 @@ example *Daily at 06:00* plus *Weekly on Sunday at 10:00*. Each schedule is one 
   doesn't have are skipped.
 - **Custom (cron)** — full cron control, one rule per line
   (`minute hour day-of-month month day-of-week`), for example `0 6 * * MON-FRI`. Weekdays can be
-  numbers too: 0 or 7 = Sunday, 1 = Monday. A day of the month *and* a weekday must both match:
+  numbers too: 0 or 7 = Sunday, 1 = Monday (up to version 0.17.0, 0 was Monday). The line above
+  the schedules names the days they stand for. A day of the month *and* a weekday must both match:
   `0 6 1-7 * MON` runs on the first Monday of the month. `0 6 last * *` runs on its last day.
 
 Schedules stay in the order you arrange them: drag a schedule's **⠿** grip (beside its kind), or

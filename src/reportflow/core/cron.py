@@ -74,6 +74,7 @@ _AFTER_NAME = re.compile(r"(?<=[^\W\d_])[^\w*?#/,-]+(?=[,-]|$)")
 _ITEM = re.compile(r"(?:\*|(\w+)(?:-(\w+))?)(?:/(\d{1,9}))?")  # *, a or a-b; each with /n
 _NTH_WEEKDAY = re.compile(r"([^\W\d_]+)#([1-5])")  # MON#1, the first Monday
 _LAST_DAY = re.compile(r"last([-_]?day([-_]?of[-_]?month)?)?", re.IGNORECASE)
+_BY_NUMBER = re.compile(r"(?:^|,)(?:\d|\*/)")  # a weekday part with 1, 1-5 or */2 in it
 
 
 def parse(expr: str) -> CronFields:
@@ -100,6 +101,22 @@ def visible(text: str) -> str:
     """``text`` without the characters nobody can see. For whoever takes over a typed rule: one
     of them between two spaces would count as a part of it in the job's settings."""
     return _UNSEEN.sub("", text)
+
+
+def numbered_days(expr: str) -> str:
+    """The days of a rule that gives its weekdays as numbers: "Mon, Tue, Wed, Thu, Sun" for
+    "0 6 * * 0-4". "" for any other rule, for every day and for a rule that can't run.
+
+    Up to 0.17.0 such a rule ran a day later, so whoever set one up has to be able to see the
+    days it means now."""
+    try:
+        days = parse(expr).day_of_week.split(",")
+    except ValueError:
+        return ""
+    if days == ["*"] or not _BY_NUMBER.search(_COMMA.sub(",", _split(expr)[4])):
+        return ""
+    monday_first = (*_WEEKDAY.names[1:], _WEEKDAY.names[0])
+    return ", ".join(name[:3].capitalize() for name in monday_first if name[:3] in days)
 
 
 def _split(expr: str) -> list[str]:

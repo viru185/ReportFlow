@@ -80,6 +80,15 @@ class SchedulerService:
                 except Exception as e:  # noqa: BLE001 — one bad cron must not break scheduling
                     logger.error("Skipping job {!r} cron {!r}: {}", job.name, cron, e)
                     continue
+                if days := cron_rules.numbered_days(cron):
+                    # The numbers moved a day in 0.17.1; on a server nobody reads What's new.
+                    logger.info(
+                        "Job {!r}: {!r} runs on {} (0 or 7 = Sunday, 1 = Monday; up to version "
+                        "0.17.0, 0 was Monday)",
+                        job.name,
+                        cron,
+                        days,
+                    )
                 self.scheduler.add_job(
                     self._fire,
                     trigger=trigger,
