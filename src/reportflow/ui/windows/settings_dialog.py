@@ -8,7 +8,7 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
-from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialogButtonBox,
@@ -40,12 +40,14 @@ from reportflow.ui.kit import Button, ListWidget, SpinBox, WrapLabel, set_varian
 from reportflow.ui.recipient_field import RecipientField, RecipientSet
 from reportflow.ui.suggestions import jobs_using_group, known_addresses
 from reportflow.ui.widgets import scroll_page, space_layout
-from reportflow.ui.windows.config_problem import NOT_NOW
+from reportflow.ui.windows.config_problem import NOT_NOW, config_problem
 
 # After an account change the service exits and Windows starts it again under the new
 # logon; wait this long for it to answer as that account before telling the user.
 _RESTART_WAIT_SECONDS = 60.0
 _RESTART_POLL_MS = 2000
+
+NOT_LOADED = "Not available: the settings couldn't be loaded. Close this window and open it again."
 
 
 def _user_part(account: str) -> str:
@@ -82,18 +84,21 @@ class SettingsDialog(FormDialog):
         self.setMinimumWidth(620)
         self.resize(800, 680)
         self._config_unreadable = False
+        self._not_loaded = ""  # why these are standard values, not the settings
         self._build()
         self._load()
         if focus_service_account:
             self.settings_tabs.setCurrentIndex(2)
             self.account_user.setFocus()
         self.finish_form(self._save_button_widget)
-        if self._config_unreadable:
-            # For as long as this window is open: once the file is repaired, saving the
-            # standard values shown here would replace the real settings.
+        if self._config_unreadable or self._not_loaded:
+            # For as long as this window is open: once the file is repaired (or the service is
+            # back), saving the standard values shown here would replace the real settings.
+            if self._not_loaded:
+                self.config_notice.setText(self._not_loaded)
             self.config_notice.show()
             self._save_button_widget.setEnabled(False)
-            self._save_button_widget.setToolTip(NOT_NOW)
+            self._save_button_widget.setToolTip(NOT_LOADED if self._not_loaded else NOT_NOW)
 
     # -- construction ------------------------------------------------------------
 
@@ -103,6 +108,7 @@ class SettingsDialog(FormDialog):
             "ReportFlow can't read its settings file. These are standard values, not your "
             "settings, and nothing can be saved here. The dashboard says what to do."
         )
+        self.config_notice.setTextFormat(Qt.TextFormat.PlainText)
         self.config_notice.setProperty("banner", "danger")
         self.config_notice.hide()
         layout.addWidget(self.config_notice)
@@ -549,11 +555,15 @@ class SettingsDialog(FormDialog):
         try:
             # Asked first: this call also makes the service take a repaired file up, so what
             # get_config() then returns are the real settings unless it says otherwise.
-            self._config_unreadable = bool(self._api.system_status().get("config_problem"))
+            self._config_unreadable = config_problem(self._api.system_status()) is not None
             cfg = self._api.get_config()
             pw_set = self._api.smtp_password_status()
         except ApiError as e:
-            QMessageBox.warning(self, "Settings", f"Could not load settings: {e}")
+            self._not_loaded = (
+                f"The settings couldn't be loaded: {e}\nThese are standard values, not your "
+                "settings, and nothing can be saved here. Close this window and open it again "
+                "once the ReportFlow service is running."
+            )
             return
         smtp = cfg.get("smtp", {})
         self.smtp_host.setText(smtp.get("host", ""))

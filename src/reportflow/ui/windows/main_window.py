@@ -55,6 +55,7 @@ from reportflow.ui.windows.about_dialog import AboutDialog
 from reportflow.ui.windows.config_problem import (
     NOT_NOW,
     STATUS_TEXT,
+    config_problem,
     confirm_start_empty,
     problem_card,
 )
@@ -348,7 +349,7 @@ class MainWindow(QMainWindow):
         self.card_active[1].setText(str(len(status.get("active_runs", []))))
         self.card_failures[1].setText(str(failures))
 
-        self._config_problem = status.get("config_problem")
+        self._config_problem = config_problem(status)
         self._enable_config_actions(self._config_problem is None)
         if self._config_problem:
             self.statusBar().showMessage(STATUS_TEXT)
@@ -1083,9 +1084,10 @@ class MainWindow(QMainWindow):
         whats_new_dialog.WhatsNewDialog(self).exec()
 
     def _whats_new_after_update(self) -> None:
-        """The first time a new version runs, show what changed — once. Without the service
-        (no job list yet) it waits for the next start rather than guess."""
-        if not self._connected:
+        """The first time a new version runs, show what changed — once. Without the job list (no
+        service, or it can't read its settings file) it waits for the next start: this is the
+        only time the jobs whose weekdays moved are named."""
+        if not self._connected or self._config_problem:
             return
         seen = whats_new_dialog.recall(whats_new_dialog.SEEN_KEY)
         try:

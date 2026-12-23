@@ -2650,6 +2650,44 @@ def test_settings_are_not_saved_over_a_file_that_cannot_be_read(qtbot):
     assert api.saved_settings is not None
 
 
+def test_settings_that_could_not_be_loaded_are_never_saved(qtbot):
+    """Opened while the service restarts, the window holds standard values. Saved once the
+    service was back, they wiped the email server and set every job's time limit to 1 minute."""
+    from reportflow.ui.windows.settings_dialog import SettingsDialog
+
+    api = FakeApi(connected=False)
+    dlg = SettingsDialog(api)
+    qtbot.addWidget(dlg)
+    save = dlg._save_button_widget
+    assert not dlg.config_notice.isHidden() and not save.isEnabled()
+    assert "couldn't be loaded: service not reachable" in dlg.config_notice.text()
+    assert "Close this window and open it again" in save.toolTip()
+    api._connected = True
+    save.click()
+    dlg.save_shortcut.activated.emit()
+    assert api.saved_settings is None
+
+
+def test_an_older_service_that_cannot_read_its_file_counts_as_well(qtbot, monkeypatch):
+    """0.17.0 (not restarted after the update) has no ``config_problem``. "No jobs yet" and
+    + New Job would end in an empty file over every job there."""
+    from reportflow.ui.windows.main_window import MainWindow
+    from reportflow.ui.windows.settings_dialog import SettingsDialog
+
+    api = FakeApi(jobs=[])
+    api.config_error = _WRONG
+    monkeypatch.setattr(api, "_config_problem", lambda: None)
+    win = MainWindow(api)
+    qtbot.addWidget(win)
+    text = _dashboard_text(win)
+    assert "can't read its settings file" in text and "still an older version" in text
+    assert "No jobs yet" not in text and not win.new_btn.isEnabled()
+    assert _problem_button(win, "Start with empty settings…") is None  # it can't do that yet
+    dlg = SettingsDialog(api)
+    qtbot.addWidget(dlg)
+    assert not dlg._save_button_widget.isEnabled()
+
+
 def test_settings_ask_for_the_state_of_the_file_before_the_settings(qtbot, monkeypatch):
     """The status call makes the service take a repaired file up. Asked the other way round,
     the window held standard values with Save enabled."""

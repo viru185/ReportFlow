@@ -181,6 +181,23 @@ def test_the_jobs_to_check_are_not_lost_when_the_service_is_slow(qtbot, monkeypa
     window.close()
 
 
+def test_the_jobs_to_check_are_not_lost_while_the_settings_file_is_damaged(qtbot, monkeypatch):
+    """The service then answers with no jobs at all, which is not an error."""
+    from reportflow.ui.windows.main_window import MainWindow
+
+    shown = []
+    monkeypatch.setattr(
+        whats_new_dialog, "should_show_after_update", lambda **_k: shown.append(1) or True
+    )
+    api = FakeApi()
+    api.config_error = "There is a mistake just above line 3."
+    window = MainWindow(api)
+    qtbot.addWidget(window)
+    window._whats_new_after_update()
+    assert window.findChild(WhatsNewDialog) is None and shown == []
+    window.close()
+
+
 def test_without_the_service_it_waits_for_the_next_start(qtbot, monkeypatch):
     from reportflow.ui.windows.main_window import MainWindow
 

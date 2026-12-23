@@ -34,6 +34,7 @@ from reportflow.ui.kit import set_variant
 from reportflow.ui.recipient_field import RecipientField, RecipientSet
 from reportflow.ui.suggestions import jobs_using_group, known_addresses
 from reportflow.ui.widgets import space_layout
+from reportflow.ui.windows.config_problem import config_problem
 
 
 def group_name_problem(name: str, taken: Iterable[str]) -> str | None:
@@ -61,7 +62,7 @@ class EmailGroupDialog(FormDialog):
         # ApiError goes to the caller: nothing to edit offline, nor while the service can't read
         # its settings file. The groups are missing then, and Save would replace the real ones
         # as soon as the file is repaired. (Asked first: it also takes a repaired file up.)
-        problem = api.system_status().get("config_problem")
+        problem = config_problem(api.system_status())
         if problem:
             raise ApiError(f"ReportFlow can't read its settings file. {problem['reason']}", 409)
         config = api.get_config()

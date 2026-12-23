@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from reportflow.core import paths
 from reportflow.ui.feedback import show_help
 from reportflow.ui.fs_util import reveal
 from reportflow.ui.kit import Button, PathLabel, WrapLabel
@@ -31,8 +32,23 @@ STATUS_TEXT = "⚠ ReportFlow can't read its settings file: no jobs are loaded a
 NOT_NOW = "Not available while ReportFlow can't read its settings file."
 
 
+def config_problem(status: dict[str, Any]) -> dict[str, Any] | None:
+    """Why the service can't read its settings file, from ``GET /system/status``, or None.
+
+    A service still on 0.17.0 (it wasn't restarted after the update) only gives the technical
+    text. Saving anything there replaces the unreadable file, so it counts as well."""
+    problem = status.get("config_problem")
+    if problem or not status.get("config_error"):
+        return problem or None
+    return {
+        "reason": str(status["config_error"]),
+        "file": str(paths.config_file()),
+        "old_service": True,
+    }
+
+
 def problem_card(problem: dict[str, Any], on_start_empty: Callable[[], None]) -> QFrame:
-    """``problem`` is ``config_problem`` of ``GET /system/status``."""
+    """``problem`` comes from :func:`config_problem`."""
     card = card_frame(edge="failed")
     lay = QVBoxLayout(card)
     lay.setContentsMargins(16, 16, 16, 16)
@@ -68,16 +84,23 @@ def problem_card(problem: dict[str, Any], on_start_empty: Callable[[], None]) ->
     lay.addLayout(grid)
 
     locked = bool(problem.get("locked"))
-    hint = WrapLabel(
-        (
+    old_service = bool(problem.get("old_service"))
+    if old_service:
+        way_out = (
+            "The ReportFlow service is still an older version. Restart it, or this computer, "
+            "first: this page then says what to do."
+        )
+    elif locked:
+        way_out = (
             "ReportFlow tries again every few seconds and loads the jobs by itself as soon as it "
             "can open the file. No restart is needed."
-            if locked
-            else "It is a text file: correct it in Notepad and save it. ReportFlow notices within "
+        )
+    else:
+        way_out = (
+            "It is a text file: correct it in Notepad and save it. ReportFlow notices within "
             "a few seconds and loads the jobs by itself. No restart is needed."
         )
-        + ' <a href="settings-file">Learn more</a>'
-    )
+    hint = WrapLabel(f'{way_out} <a href="settings-file">Learn more</a>')
     hint.linkActivated.connect(lambda anchor: show_help(card, anchor))
     lay.addWidget(hint)
 
@@ -90,7 +113,7 @@ def problem_card(problem: dict[str, Any], on_start_empty: Callable[[], None]) ->
     )
     folder.clicked.connect(lambda: reveal(str(problem["file"])))
     buttons.addWidget(folder)
-    if not locked:  # without reading the file no copy can be made of it either
+    if not locked and not old_service:  # an unread file can't be copied first
         empty = Button(
             "Start with empty settings…",
             variant="danger",
