@@ -61,6 +61,7 @@ def test_failed_sheet_removal_cannot_produce_an_excel_email_attachment(tmp_path)
     run.scan_error_cells.return_value = {}
     run.settle_warnings = []
     run.freeze_sheets.return_value = []  # 0.16: the freeze reports its warnings
+    run.validate_sheets_not_empty.return_value = []
     run.broken_chart_warnings.return_value = []
     run.save_output.return_value = task.output_xlsx_path
     with pytest.raises(ExcelJobError, match="sheet selection failed"):
@@ -80,6 +81,7 @@ def test_a_chart_tab_excel_will_not_remove_is_a_warning_not_a_failure(tmp_path):
     run.scan_error_cells.return_value = {}
     run.settle_warnings = []
     run.freeze_sheets.return_value = []
+    run.validate_sheets_not_empty.return_value = []
     run.broken_chart_warnings.return_value = []
     run.opened_read_only = False
     run.save_output.return_value = task.output_xlsx_path
@@ -100,6 +102,7 @@ def test_a_broken_chart_is_reported_for_the_file_it_is_broken_in(tmp_path):
     run.scan_error_cells.return_value = {}
     run.settle_warnings = []
     run.freeze_sheets.return_value = []
+    run.validate_sheets_not_empty.return_value = []
     run.export_pdfs.return_value = []
     run.opened_read_only = False
     run.broken_chart_warnings.side_effect = lambda charts, kept, file: [f"{file} chart"]
@@ -148,6 +151,7 @@ def test_combined_pdf_keeps_distinct_sheets_with_same_sanitized_name(tmp_path):
     run.scan_error_cells.return_value = {}
     run.settle_warnings = []
     run.freeze_sheets.return_value = []  # 0.16: the freeze reports its warnings
+    run.validate_sheets_not_empty.return_value = []
     run.save_output.return_value = task.output_xlsx_path
 
     def export(book, names, output):
