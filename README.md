@@ -182,7 +182,9 @@ same moment
 (the same rule twice, or Daily 06:00 and Sunday 06:00) are caught as you edit: the later card is
 outlined in red with the reason and Save waits — nothing is merged away silently. The service
 also never starts a job twice in the same minute (e.g. weekly Monday + monthly day 1 on a Monday
-the 1st).
+the 1st). A start that can't happen on time (the PC was off or asleep, the service was down) still
+happens up to 5 minutes late; later than that the report isn't made, and the missed start becomes
+a failed run: on the card, in the history and as a failure alert.
 
 **Email** — top to bottom: **Stage**, **Subject** (placeholders work here too, e.g.
 `Daily report — {date}`; **{ } Insert placeholder** beside it; a mistyped one such as `{dat}` is
@@ -241,8 +243,9 @@ selected one.
 - **Each address is emailed once** — if a set still names someone twice (an older job, or an
   address in two groups), they go out once (To before Cc before Bcc).
 - **Testing-stage** runs email the **test** recipients only — they can never reach production.
-- **Production** runs email the **production** recipients. Failures never send an automatic
-  email.
+- **Production** runs email the **production** recipients.
+- A report that fails is not emailed. When a **scheduled** run fails, the job's **Test** recipients
+  get a failure alert instead (see **Failure alerts** below).
 - Report emails attach the **output Excel** plus **all per-sheet PDFs**, and show the run's
   real **duration**.
 
@@ -334,7 +337,7 @@ Everything occasional lives behind the card's **⋯** menu (so daily actions sta
   UI, with a one-click Service/Worker/UI switcher and per-token colour (timestamp, level,
   message).
 - **Failure alerts** (0.17, on by default; Settings → Email) — when a **scheduled** run fails,
-  times out, crashes or is cut off by a restart, the job's **Test** recipients get
+  times out, crashes, is cut off by a restart or never starts, the job's **Test** recipients get
   *[REPORT FAILED] job — date time* with what happened and what to do; the next scheduled run
   that works sends *[WORKING AGAIN]* once. Production recipients never get these; runs started
   by hand send none; the same problem isn't repeated within a day (`core/email/alerts.py`). An
@@ -451,6 +454,7 @@ templates\email\default.html   default email body
 templates\jobs\<job>.html  per-job email templates authored in-app (or imported)
 logs\                      rolling per-process logs (ui, service, worker)
 state\runs.db              run history (SQLite)
+state\scheduler.alive      touched once a minute: how far back to look for missed starts
 state\secrets\             encrypted secrets (DPAPI)
 runs\<run_id>\             per-run request/result/log artifacts
 ```

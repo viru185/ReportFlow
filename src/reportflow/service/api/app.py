@@ -492,6 +492,8 @@ def create_app(state: ServiceState | None = None) -> FastAPI:
         st: ServiceState = app.state.svc
         st.scheduler.start()
         st.scheduler.rebuild(st.config)
+        # Starts that fell due while ReportFlow wasn't running (or couldn't read its settings).
+        st.scheduler.catch_up(lambda: st.config_error is None)
         # Catch-up sweep in a worker thread so a big backlog can't delay startup.
         threading.Thread(target=st.run_maintenance, name="startup-maintenance", daemon=True).start()
         stopping = threading.Event()

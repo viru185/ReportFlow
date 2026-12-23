@@ -233,10 +233,14 @@ class RunStore:
     def delete_before(self, cutoff_iso: str, *, keep_ids: set[str] | None = None) -> int:
         """Delete history rows started before ``cutoff_iso`` (ISO string; lexicographic
         compare matches chronological for our second-precision timestamps). Rows in
-        ``keep_ids`` (active runs) survive regardless. Returns the number deleted."""
+        ``keep_ids`` (active runs) survive regardless, and so does a run with an unfinished
+        step: its failure alert is still to be sent. Returns the number deleted."""
         keep = sorted(keep_ids or ())
         placeholders = ",".join("?" for _ in keep)
-        query = "DELETE FROM runs WHERE COALESCE(started_at, '') < ?"
+        query = (
+            "DELETE FROM runs WHERE COALESCE(started_at, '') < ? "
+            "AND NOT instr(COALESCE(steps, ''), '\"running\"')"
+        )
         if keep:
             query += f" AND run_id NOT IN ({placeholders})"
         with self._connect() as conn:
@@ -348,6 +352,15 @@ class RunStore:
             for r in runs
             if any(s.text.startswith(text) and s.state == "running" for s in r.steps)
         ]
+
+    def scheduled_since(self, job_name: str, since: str) -> builtins.list[RunRecord]:
+        """The job's scheduled runs that started at or after ``since`` (local ISO time)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM runs WHERE job_name=? AND trigger=? AND started_at >= ?",
+                (job_name, RunTrigger.SCHEDULED, since),
+            ).fetchall()
+        return [self._from_row(r) for r in rows]
 
     def latest_success_for_job(self, job_name: str) -> RunRecord | None:
         """The most recent successful run that produced an output file (for 'open last

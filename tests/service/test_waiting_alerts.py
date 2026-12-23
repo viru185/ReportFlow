@@ -285,13 +285,47 @@ def test_an_alert_nobody_wants_any_more_is_closed_saying_why(
     assert handler.messages == []
 
 
-def test_a_config_that_cannot_be_read_does_not_throw_the_alerts_away(tmp_path):
-    """The service then runs on an empty config: every job looks deleted."""
+def test_alerts_wait_for_settings_that_cannot_be_read(
+    tmp_path,
+    monkeypatch,
+    smtp,  # noqa: F811
+):
+    """A damaged or locked settings file: the service then runs without any job, so every job
+    looks deleted and nobody knows who is to be told — until the file can be read again."""
+    monkeypatch.setattr(launcher_module, "_ALERT_WAITS", (0.1,))
+    handler, port = smtp
+    second = _job(tmp_path, name="second", test=Recipients(to=["dev@corp.example.com"]))
+    config = _config(_live_job(tmp_path), smtp_port=port)
+    config.jobs = [config.jobs[0], second]
+    store = _launcher(tmp_path, config).run_store
+    going = dict(status=RunStatus.RUNNING, finished_at=None, owed=False, steps=[])
+    _row(store, "cut1")
+    _row(store, "killed", job_name="second", **going)  # the power went off
+    _row(store, "by-hand", trigger=RunTrigger.MANUAL, **going)
+    jobs, config.jobs = config.jobs, []
+    launcher = _start(tmp_path, config, wait=False)
+    unknown = _alert(launcher, "killed")
+    assert (unknown.text, unknown.state) == ("Emailing a failure alert", "running")
+    by_hand = launcher.run_store.get("by-hand")
+    assert by_hand is not None and by_hand.steps == []
+    time.sleep(0.4)
+    assert launcher.recovery_alerts.is_alive() and _alert(launcher, "cut1").state == "running"
+
+    config.jobs = jobs  # repaired
+    launcher.recovery_alerts.join(30)
+    assert len(handler.messages) == 2
+    for run_id, people in (("cut1", "2 test people"), ("killed", "1 test person")):
+        step = _alert(launcher, run_id)
+        assert (step.text, step.state) == (f"Emailing a failure alert to {people}", "ok")
+
+
+def test_an_alert_does_not_wait_forever_for_the_settings(tmp_path):
     config = _config(_live_job(tmp_path))
-    _row(_launcher(tmp_path, config).run_store, "cut1")
+    _row(_launcher(tmp_path, config).run_store, "cut1", hours_ago=50)
     config.jobs = []
     launcher = _start(tmp_path, config)
-    assert _alert(launcher, "cut1").state == "running"
+    step = _alert(launcher, "cut1")
+    assert (step.state, step.note) == ("stopped", "not sent — it is more than two days old")
 
 
 def test_a_run_that_is_just_finishing_sends_its_own(
@@ -348,6 +382,24 @@ def test_an_alert_that_waited_is_dropped_only_when_it_has_no_point_any_more():
     assert "two days old" in alerts.not_needed(_owed(5, hours_ago=6, waiting_since=49), [])
     late = _owed(5, hours_ago=500, waiting_since=0)
     assert alerts.not_needed(late, [late]) == ""
+
+
+def test_a_clean_up_leaves_a_run_whose_alert_is_still_to_be_sent(tmp_path):
+    """A report missed longer ago than the history is kept: the start-up clean-up runs while its
+    alert may still be waiting for the mail server."""
+    from reportflow.core.maintenance import purge_logs
+
+    store = RunStore(tmp_path / "runs.db")
+    owed = _row(store, "missed", hours_ago=24 * 40)
+    said = RunStep(text='Emailing "running"', started=_iso(), ended=_iso(), state="ok")
+    _row(store, "old", hours_ago=24 * 40, owed=False, steps=[said])
+    _row(store, "older-version", hours_ago=24 * 50, owed=False, steps=[])
+    _row(store, "recent", hours_ago=24)
+    assert purge_logs(30, run_store=store).db_rows == 2
+    assert [r.run_id for r in store.list()] == ["recent", "missed"]
+    owed.steps[-1].state = "ok"
+    store.upsert(owed)
+    assert purge_logs(30, run_store=store).db_rows == 1
 
 
 def test_only_open_alert_steps_are_found_oldest_first(tmp_path):

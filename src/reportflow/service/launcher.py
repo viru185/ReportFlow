@@ -68,6 +68,7 @@ from reportflow.core.state import RunRecord, RunStore, RunTrigger
 from reportflow.worker.private_copy import remove_run_copies
 
 _DRY_RUN_NOTE = "not sent — build only"
+_FAILED_NOTE = "not sent — run did not succeed"
 
 
 def _elapsed_seconds(started_at: str | None, finished_at: str | None) -> float | None:
@@ -356,6 +357,7 @@ class Launcher:
         self.recovery_alerts: threading.Thread | None = None
         self._alerts_due = False  # there may be more of them: look (again)
         self._alerting = False  # that thread is at work
+        self._missed_lock = threading.Lock()  # one record per missed start (record_missed_start)
         self._worker_command = worker_command
         self._cv = threading.Condition()
         self._slots: dict[str, _Slot] = {}
@@ -520,9 +522,8 @@ class Launcher:
                     f"Interrupted — the ReportFlow service stopped or restarted{at}. Nothing "
                     "was emailed; run it again."
                 )
-            job = config.job(record.job_name)
-            if job is not None and not alerts.too_late(record.started_at):
-                self._owe_alert(config, job, record)
+            if not alerts.too_late(record.started_at):
+                self._owe_alert(config, config.job(record.job_name), record)
             self.run_store.upsert(record)
             recovered += 1
             logger.warning(
@@ -532,6 +533,37 @@ class Launcher:
             )
         self._send_owed_alerts_soon()
         return recovered
+
+    def record_missed_start(self, name: str, due: datetime, why: str) -> None:
+        """A scheduled start that never happened becomes a failed run of its own, so it shows on
+        the job's card and in its history, and its Test recipients are told. Until 0.17.1 the
+        report just didn't come."""
+        config = self.get_config()
+        job = config.job(name)
+        if job is None:
+            return  # deleted meanwhile
+        at = due.astimezone().replace(tzinfo=None)
+        started_at = at.isoformat(timespec="seconds")
+        record = RunRecord(
+            run_id=uuid.uuid4().hex[:12],
+            job_name=job.name,
+            trigger=RunTrigger.SCHEDULED,
+            status=RunStatus.FAILED,
+            is_test=self._resolve_is_test(job, RunTrigger.SCHEDULED),
+            started_at=started_at,
+            error_summary=f"{explain.MISSED_START} — due {at:%Y-%m-%d %H:%M}, but {why}",
+            email_note=_FAILED_NOTE,
+        )
+        with self._missed_lock:
+            # Two of a job's rules can meet: one record is enough. And a clock that was wrong
+            # after a boot, set right, makes starts look missed that were made long ago.
+            since = self.run_store.scheduled_since(job.name, started_at)
+            if any(r.started_at == started_at or not explain.never_started(r) for r in since):
+                return
+            self._owe_alert(config, job, record)
+            self.run_store.upsert(record)
+        logger.warning("Job {!r}, run {}: {}", job.name, record.run_id, record.error_summary)
+        self._send_owed_alerts_soon()
 
     # -- the queue ------------------------------------------------------------------
     @staticmethod
@@ -1025,7 +1057,7 @@ class Launcher:
         if record.trigger is RunTrigger.DRY_RUN:
             record.email_note = _DRY_RUN_NOTE
         elif record.status is not RunStatus.SUCCESS:
-            record.email_note = "not sent — run did not succeed"
+            record.email_note = _FAILED_NOTE
         elif not record.attachment_paths:
             record.email_note = "not sent — no attachments selected"
         else:
@@ -1084,10 +1116,16 @@ class Launcher:
             and bool(config.smtp.host)
         )
 
-    def _owe_alert(self, config: AppConfig, job: JobConfig, record: RunRecord) -> None:
+    def _owe_alert(self, config: AppConfig, job: JobConfig | None, record: RunRecord) -> None:
         """Add the open step of a failure alert to a run that needs one, for the caller to save
         with the run: whatever happens to this service next, the alert is not forgotten."""
-        if not self._alerts_on(config, record) or record.status not in FAILURE_STATUSES:
+        if record.trigger is not RunTrigger.SCHEDULED or record.status not in FAILURE_STATUSES:
+            return
+        if job is None:
+            if not config.jobs:  # the settings can't be read: whether it is wanted shows later
+                record.steps = [*record.steps, alerts.owed_step(config, None)]
+            return  # (else the job was deleted)
+        if not self._alerts_on(config, record):
             return
         try:
             streak = alerts.failures_before(self.run_store.list(job.name, limit=200), record)
@@ -1199,8 +1237,11 @@ class Launcher:
                     continue  # just finishing: its own thread sends it
             record, config = self.run_store.get(run_id), self.get_config()
             owed = alerts.owed(record) if record is not None else None
-            if record is None or owed is None or not config.jobs:
-                continue  # (no jobs at all: the config couldn't be read — keep it for later)
+            if record is None or owed is None:
+                continue
+            if not config.jobs and not alerts.too_late(owed.started):
+                again = True  # no jobs at all: the settings can't be read (yet)
+                continue
             step, error = self._send_owed_alert(config, record, owed)
             if error is not None and worth_another_try(error):
                 again = True
@@ -1222,15 +1263,15 @@ class Launcher:
     ) -> tuple[RunStep, Exception | None]:
         """Send it, or say why it is not needed any more."""
         job = config.job(record.job_name)
-        if job is None:
-            why = "the job was deleted"
-        elif not config.app.failure_alerts:
-            why = "failure alerts are switched off"
-        elif not config.smtp.host:
-            why = "no mail server is set up"
-        else:
-            why = alerts.not_needed(record, self.run_store.list(job.name, limit=200))
-            if not why:
+        why = alerts.not_needed(record, self.run_store.list(record.job_name, limit=200))
+        if not why:
+            if job is None:
+                why = "the job was deleted"
+            elif not config.app.failure_alerts:
+                why = "failure alerts are switched off"
+            elif not config.smtp.host:
+                why = "no mail server is set up"
+            else:
                 build = partial(alerts.build_failure_alert, config, job, record)
                 return self._send_alert(config, record, alerts.ALERT_STEP, build)
         logger.info("Run {}: its failure alert is not sent — {}", record.run_id, why)

@@ -2,14 +2,20 @@
 
 A bad cron expression on one job is logged and skipped; it never prevents the scheduler from
 starting or other jobs from being scheduled.
+
+A start that didn't happen is never lost silently (0.17.1): one APScheduler got to too late
+(``_on_missed``) or that fell due while ReportFlow wasn't running (``catch_up``) is recorded as a
+failed run, which also sends the job's failure alert.
 """
 
 from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
+from apscheduler.events import EVENT_JOB_MISSED, JobExecutionEvent
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
@@ -18,10 +24,14 @@ from reportflow.core import cron as cron_rules
 from reportflow.core.config.models import AppConfig
 from reportflow.core.state import RunTrigger
 from reportflow.service.launcher import JobBusyError, Launcher
+from reportflow.service.missed_starts import GRACE, AliveMark, EveryMinute, last_due
 
 # Nightly disk housekeeping (delete logs/runs past retention) — quiet hours.
 _MAINTENANCE_JOB_ID = "_reportflow_maintenance"
 _MAINTENANCE_CRON = "30 3 * * *"
+_HEARTBEAT_JOB_ID = "_reportflow_alive"
+# Ours, not a report: kept out of every list, count and "missed" message.
+_INTERNAL_JOB_IDS = frozenset({_MAINTENANCE_JOB_ID, _HEARTBEAT_JOB_ID})
 
 
 def trigger_for(cron: str) -> CronTrigger:
@@ -38,6 +48,12 @@ class SchedulerService:
         # Job name -> the minute its schedule last started it (see _fire).
         self._last_fired: dict[str, str] = {}
         self._fire_lock = threading.Lock()
+        self.scheduler.add_listener(self._on_missed, EVENT_JOB_MISSED)
+        self._alive = AliveMark()
+        self._started_at = datetime.now(UTC)
+        # Set while the look-back of ``catch_up`` is still to come: are the settings there?
+        self._settings_ok: Callable[[], bool] | None = None
+        self.looking_back: threading.Thread | None = None  # ``catch_up`` at work (tests join it)
 
     def start(self) -> None:
         if not self.scheduler.running:
@@ -45,17 +61,20 @@ class SchedulerService:
 
     def shutdown(self) -> None:
         if self.scheduler.running:
+            self._mark_alive()
             self.scheduler.shutdown(wait=False)
 
+    def _user_jobs(self) -> list[Any]:
+        return [j for j in self.scheduler.get_jobs() if j.id not in _INTERNAL_JOB_IDS]
+
     def scheduled_job_names(self) -> list[str]:
-        # Internal maintenance is not a user job — keep it out of status counts.
-        return [j.id for j in self.scheduler.get_jobs() if j.id != _MAINTENANCE_JOB_ID]
+        return [j.id for j in self._user_jobs()]
 
     def next_run_times(self) -> dict[str, str]:
         """Earliest upcoming fire time per job name (ISO), across its cron triggers."""
         result: dict[str, str] = {}
-        for aps_job in self.scheduler.get_jobs():
-            if aps_job.id == _MAINTENANCE_JOB_ID or aps_job.next_run_time is None:
+        for aps_job in self._user_jobs():
+            if aps_job.next_run_time is None:
                 continue
             name = aps_job.id.rsplit("#", 1)[0]  # trigger ids are "{job.name}#{index}"
             iso = aps_job.next_run_time.isoformat(timespec="seconds")
@@ -69,8 +88,10 @@ class SchedulerService:
         A job may have several cron entries (e.g. multiple run-times per day); one trigger is
         registered per entry, with the id ``{job.name}#{index}``.
         """
+        waiting = self._due_and_waiting()
         self.scheduler.remove_all_jobs()
         self._register_maintenance()
+        self._register_heartbeat()
         for job in config.jobs:
             if not job.enabled or not job.schedule_crons:
                 continue
@@ -96,11 +117,23 @@ class SchedulerService:
                     id=f"{job.name}#{i}",
                     name=job.name,
                     coalesce=True,
-                    misfire_grace_time=300,
+                    misfire_grace_time=int(GRACE.total_seconds()),
                     max_instances=1,
                     replace_existing=True,
+                    **waiting.get((f"{job.name}#{i}", str(trigger)), {}),
                 )
                 logger.info("Scheduled job {!r}: {}", job.name, cron)
+        self._start_look_back()
+
+    def _due_and_waiting(self) -> dict[tuple[str, str], dict[str, datetime]]:
+        """Starts that are due but that the scheduler hasn't got to yet — the computer just woke
+        up. Saving a job at that very moment must not drop them."""
+        now = datetime.now(UTC)
+        return {
+            (j.id, str(j.trigger)): {"next_run_time": j.next_run_time}
+            for j in self._user_jobs()
+            if getattr(j, "next_run_time", None) is not None and j.next_run_time <= now
+        }
 
     def _register_maintenance(self) -> None:
         """(Re-)add the nightly purge — rebuild() wipes all jobs, so it re-registers here."""
@@ -116,6 +149,114 @@ class SchedulerService:
             max_instances=1,
             replace_existing=True,
         )
+
+    def _register_heartbeat(self) -> None:
+        """Note once a minute that the scheduler is at work. This also wakes it up in time:
+        Windows doesn't count the hours asleep, so after a night's sleep APScheduler's one long
+        wait for the next start ended hours after it."""
+        self.scheduler.add_job(
+            self._mark_alive,
+            trigger=EveryMinute(),
+            id=_HEARTBEAT_JOB_ID,
+            name="scheduler alive",
+            coalesce=True,
+            misfire_grace_time=None,
+            max_instances=1,
+            replace_existing=True,
+        )
+
+    # -- starts that didn't happen ------------------------------------------------------
+    def _mark_alive(self) -> None:
+        """Every start due until now was made or reported. Not while one still waits: the next
+        start of the service has to find it if this one ends first."""
+        looking_back = self.looking_back is not None and self.looking_back.is_alive()
+        if self._settings_ok is None and not looking_back and not self._due_and_waiting():
+            self._alive.touch()
+
+    def _on_missed(self, event: JobExecutionEvent) -> None:
+        """APScheduler dropped a start because it got to it more than 5 minutes late."""
+        if event.job_id in _INTERNAL_JOB_IDS:
+            return
+        why = (
+            f"the scheduler only got to it at {datetime.now():%Y-%m-%d %H:%M} — the computer was "
+            "asleep, or too busy"
+        )
+        # On a thread of its own: this can be the scheduler's, and every other start waits for it.
+        threading.Thread(
+            target=self._report_missed,
+            args=(event.job_id.rsplit("#", 1)[0], event.scheduled_run_time, why),
+            name="missed-start",
+            daemon=True,
+        ).start()
+
+    def _report_missed(self, name: str, due: datetime, why: str) -> None:
+        try:
+            self.launcher.record_missed_start(name, due, why)
+        except Exception as e:  # noqa: BLE001
+            logger.error("Could not record that {!r} didn't start at {}: {}", name, due, e)
+
+    def catch_up(self, settings_ok: Callable[[], bool] = lambda: True) -> None:
+        """Once, right after the first ``rebuild``: the starts that fell due while ReportFlow
+        wasn't running. While the settings file can't be read no job is known, so this waits for
+        the ``rebuild`` with the repaired one: looking now would find nothing and forget them."""
+        self._settings_ok = settings_ok
+        self._start_look_back()
+
+    def _start_look_back(self) -> None:
+        if self._settings_ok is None or not self._settings_ok():
+            return
+        # On a thread, because nothing in it may hold up the service (or stop it from starting).
+        self.looking_back = threading.Thread(
+            target=self._look_back,
+            args=(self._alive.read(), datetime.now(UTC)),
+            name="look-back",
+            daemon=True,
+        )
+        self.looking_back.start()
+        self._settings_ok = None
+
+    def _look_back(self, last_alive: datetime | None, now: datetime) -> None:
+        """Each job's latest start since then: make it if it is no later than usual, else report
+        it. The older ones don't matter any more."""
+        try:
+            if last_alive is None:
+                return  # no mark yet: the first start of a version that keeps one
+            # A minute more: a start can fall due just as the service ends. Its run tells.
+            for name, due in self._latest_starts(last_alive - timedelta(minutes=1), now).items():
+                at = due.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
+                if self.launcher.run_store.scheduled_since(name, at):
+                    continue
+                if now - due <= GRACE:
+                    logger.info("Job {!r} was due at {} — starting it now", name, at)
+                    self._fire(name)
+                    continue
+                if due <= self._started_at:
+                    why = (
+                        "ReportFlow wasn't running: it was last seen running at "
+                        f"{last_alive.astimezone():%Y-%m-%d %H:%M} and started again at "
+                        f"{self._started_at.astimezone():%Y-%m-%d %H:%M}"
+                    )
+                else:
+                    until = f"{now.astimezone():%Y-%m-%d %H:%M}"
+                    why = f"ReportFlow couldn't read its settings file until {until}"
+                self._report_missed(name, due, why)
+        except Exception as e:  # noqa: BLE001 — the reports to come matter more
+            logger.error("Could not look for starts missed while ReportFlow was off: {}", e)
+        finally:
+            if self.scheduler.running:  # (else it is stopping again: the next start looks again)
+                self._alive.touch()
+
+    def _latest_starts(self, since: datetime, now: datetime) -> dict[str, datetime]:
+        latest: dict[str, datetime] = {}
+        for aps_job in self._user_jobs():
+            if aps_job.next_run_time is None:
+                continue  # a rule that never comes true: searching for it takes ages
+            due = last_due(aps_job.trigger, since, now)
+            if due is None or due >= aps_job.next_run_time:
+                continue  # (the latter: due this second, and the scheduler has it)
+            name = aps_job.id.rsplit("#", 1)[0]
+            latest[name] = max(due, latest.get(name, due))
+        return latest
 
     def _fire(self, name: str) -> None:
         # Two of a job's triggers can meet — e.g. weekly Monday 06:00 and monthly day 1 at

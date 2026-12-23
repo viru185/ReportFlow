@@ -141,6 +141,47 @@ def test_an_alert_still_to_be_sent_says_when_it_goes_out(qtbot):
     assert "Not sent — why." in _texts(dlg.steps_grid)
 
 
+def test_a_start_that_never_happened_has_no_steps_and_no_log(qtbot):
+    """0.17.1: the computer slept through it. Nothing is missing from the history then."""
+    missed = {
+        **FAILED,
+        "started_at": "2026-12-16T07:00:00",
+        "finished_at": None,
+        "duration_seconds": None,
+        "error_summary": "missed start — due 2026-12-16 07:00, but the scheduler only got to it "
+        "at 2026-12-16 08:12 — the computer was asleep, or too busy",
+        "warnings": [],
+        "steps": [],
+    }
+    dlg = _dialog(qtbot, [missed])
+    assert dlg.headline.text().startswith("This report didn't start: the computer was off")
+    assert "click Run on the job's card" in dlg.todo.text() and dlg.detail.isHidden()
+    assert _texts(dlg.steps_grid) == ["This run never started, so it has no steps."]
+    assert dlg.log.toPlainText() == "(This run never started, so it has no log.)"
+    assert dlg.when_label.text() == f"{when('2026-12-16T07:00:00')} · scheduled"
+    assert "2026-12-16 08:12" in dlg.details.text()  # support still sees when it woke up
+
+
+def test_the_card_of_a_job_that_did_not_start_says_so(qtbot):
+    from reportflow.core import explain
+    from reportflow.ui.kit import ElidedLabel
+    from reportflow.ui.windows.main_window import MainWindow
+
+    from .test_ui import _sample_job_dict
+
+    plain = explain.failure("missed start — due 2026-12-16 07:00, but ReportFlow wasn't running")
+    job = {
+        **_sample_job_dict(),
+        "last_status": "failed",
+        "last_headline": plain.headline,
+        "last_todo": plain.todo,
+    }
+    win = MainWindow(FakeApi(jobs=[job]))
+    qtbot.addWidget(win)
+    why = win.findChild(ElidedLabel, "jobWhy")
+    assert why.full_text() == plain.headline and plain.todo in why.toolTip()
+
+
 def test_a_report_some_people_were_refused_says_who(qtbot):
     """0.17.1: the mail server took it for two of three addresses."""
     from reportflow.core.email import refused_text, refused_warning

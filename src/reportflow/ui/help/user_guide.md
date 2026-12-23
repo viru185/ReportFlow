@@ -193,6 +193,11 @@ remove that time, and **Remove** to delete a whole schedule.
 - The overview at the top sums up every run in plain words, and turns amber when a schedule needs
   fixing.
 - Times use the ReportFlow server's local time (24-hour clock).
+- If the computer is off or asleep when a report is due, or ReportFlow isn't running, the report
+  still starts if ReportFlow is back within 5 minutes. After that it isn't made late: the job's
+  card and run history say that it didn't start, and its Test recipients get a
+  [failure alert](#failurealerts). Click **Run** if you still need it. To avoid this, leave the
+  computer on and turn off sleep in its Windows power settings.
 - Two schedules may not fire at the same moment (e.g. Daily 06:00 and Sunday 06:00, or the same
   schedule added twice) — that would run the job twice. The later one is outlined in red with the
   reason, the Schedule tab gets a red dot, and Save waits until you fix it.
@@ -680,8 +685,8 @@ address on the job's Email tab, or in its email group.
 ### Failure alerts {#failurealerts}
 
 Nobody watches a report that runs at 07:00. So when a **scheduled** run fails — failed, timed
-out, crashed, or cut off by a server restart — ReportFlow emails the job's **Test recipients**
-(its Test To, Cc and Bcc):
+out, crashed, cut off by a server restart, or never started because the computer was off or
+asleep — ReportFlow emails the job's **Test recipients** (its Test To, Cc and Bcc):
 
 - **[REPORT FAILED] Action plan — Wed 16 Dec 2026, 07:00** — what happened and what to do, in the same words as
   the run history, where the run stopped, and its run id.

@@ -229,8 +229,18 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   JobConfig field must be added there (the test fails until it is) — that's the point.
 - **Log/dir growth is bounded by `core/maintenance.py::purge_logs`** — startup + nightly
   (03:30) via APScheduler. `SchedulerService.rebuild()` wipes ALL jobs, so the maintenance
-  job is re-registered inside `rebuild`; keep that invariant. Live per-process log files
-  and active runs are never deleted.
+  job (and the heartbeat below) is re-registered inside `rebuild`; keep that invariant. Live
+  per-process log files and active runs are never deleted.
+- **A scheduled start that doesn't happen is recorded (0.17.1).** APScheduler drops one it gets to
+  over 5 minutes late (the PC slept) and never sees one that fell due while the service was down:
+  the report just didn't come. Both become a FAILED run at the time it was due
+  (`Launcher.record_missed_start`, "missed start — …", no log, no steps) with the normal failure
+  alert — from the `EVENT_JOB_MISSED` listener, and from `catch_up` after start-up, which looks
+  back to the `state/scheduler.alive` mark (`service/missed_starts.py`). Reported, never run late.
+  The internal once-a-minute heartbeat touches the mark and also keeps APScheduler's waits short:
+  Windows doesn't count the hours asleep, so one long wait ended hours late. Internal ids go in
+  `_INTERNAL_JOB_IDS`. While the settings file can't be read there are no jobs: the look-back, the
+  mark and owed alerts then wait for the `rebuild` with the real ones.
 - **Inno Setup / ISPP:** a `{code:Fn}` scripted constant *must* be
   `function Fn(Param: String): String`. Any line whose first non-whitespace char is `#` is
   read as a preprocessor directive — never start a continuation line with `#13#10`.
@@ -416,10 +426,6 @@ Repo: `github.com/viru185/ReportFlow` · Inno AppId `{7F3C6A20-9B4E-4E2A-9C1D-RE
   "Unit {A}" emptied the dashboard, 0.17.1). Lists and alerts call `explain.run_or_raw`, so one
   odd run can't take the others with it.
   alert steps the service appends after a run.
-- **A mail server can refuse SOME recipients (0.17.1).** `smtplib.sendmail` raises only when it
-  refuses all of them; otherwise it RETURNS the refused ones. `send_message` passes them on —
-  never ignore its return value: runs said "sent to 3" when one address had got nothing. The run
-  stays a success with `email_sent`, a warning and "sent to 2 of 3 … — refused: …" as its note.
 - **Failure alerts (0.17):** `core/email/alerts.py` — scheduled runs only, FAILURE_STATUSES,
   the job's TEST recipients via `resolve_recipients(is_test=True)` (never production), same
   problem not repeated within 24 h, one "working again". State is only the run history: an
@@ -430,6 +436,10 @@ Repo: `github.com/viru185/ReportFlow` · Inno AppId `{7F3C6A20-9B4E-4E2A-9C1D-RE
   next start sends every open one on a thread (`Launcher.recovery_alerts`), tries again while the
   mail server can't be reached, and closes the ones with no point any more (`alerts.not_needed`).
   A run without an open step is never alerted later: history from 0.17.0 must stay quiet.
+- **A mail server can refuse SOME recipients (0.17.1).** `smtplib.sendmail` raises only when it
+  refuses all of them; otherwise it RETURNS the refused ones. `send_message` passes them on —
+  never ignore its return value: runs said "sent to 3" when one address had got nothing. The run
+  stays a success with `email_sent`, a warning and "sent to 2 of 3 … — refused: …" as its note.
 - **Tooltips:** a plain tooltip line over 90 characters is shown wrapped by the app filter in
   `ui/kit/chrome.py`; the widget's own text is untouched (tests compare it).
 - **Help** is `ui/help/user_guide.md` (bundled via `ui.spec` datas). Headings carry ids

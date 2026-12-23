@@ -438,14 +438,22 @@ class RunHistoryDialog(QDialog):
             self.stop_button.hide()
         self._set_badge(r.get("status"))
         self._show_story(r, live)
-        self._show_steps(live.get("steps") if live else r.get("steps"), running=bool(live))
+        never_started = explain.never_started(r)
+        self._show_steps(
+            live.get("steps") if live else r.get("steps"),
+            running=bool(live),
+            never_started=never_started,
+        )
         self._show_files(r)
         self._show_checks(r)
         self._show_technical(r, live)
-        try:
-            self._raw_log = self._api.get_run_log(r["run_id"]).get("log", "")
-        except ApiError as e:
-            self._raw_log = f"(could not load log: {e})"
+        if never_started:
+            self._raw_log = "(This run never started, so it has no log.)"
+        else:
+            try:
+                self._raw_log = self._api.get_run_log(r["run_id"]).get("log", "")
+            except ApiError as e:
+                self._raw_log = f"(could not load log: {e})"
         self._render_log(live=r.get("status") == "running")
 
     def _show_story(self, r: dict, live: dict) -> None:
@@ -481,7 +489,9 @@ class RunHistoryDialog(QDialog):
                 widget.hide()
                 widget.deleteLater()
 
-    def _show_steps(self, steps: list[dict] | None, *, running: bool) -> None:
+    def _show_steps(
+        self, steps: list[dict] | None, *, running: bool, never_started: bool = False
+    ) -> None:
         self._clear(self.steps_grid)
         folded = explain.fold_steps([dict(s) for s in steps or []])
         self.steps_title.show()
@@ -490,6 +500,8 @@ class RunHistoryDialog(QDialog):
             note = WrapLabel(
                 "This run is still starting."
                 if running
+                else "This run never started, so it has no steps."
+                if never_started
                 else "Steps are recorded for runs from ReportFlow 0.17 on — the technical "
                 "log below has everything about this one."
             )

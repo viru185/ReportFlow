@@ -92,8 +92,26 @@ def _cells(match: re.Match[str]) -> str:
     return f"{cells} on “{sheet}” {verb} Excel errors ({kinds}) — sent anyway."
 
 
+# How the error of a scheduled start that never happened begins (Launcher.record_missed_start).
+MISSED_START = "missed start"
+
 # Why a run failed — first match wins, so the specific comes before the general.
 _FAILURES: list[_Rule] = [
+    _rule(
+        rf"^{MISSED_START}\b.*settings file",
+        "This report didn't start: ReportFlow couldn't read its settings file when it was due.",
+        "If you still need it, click Run on the job's card.",
+        "schedule",
+    ),
+    _rule(
+        # Without the times: alerts take the same headline for the same problem.
+        rf"^{MISSED_START}\b",
+        "This report didn't start: the computer was off, asleep or too busy when it was due, or "
+        "ReportFlow wasn't running.",
+        "If you still need it, click Run on the job's card. So that reports come on time, leave "
+        "the ReportFlow computer on and turn off sleep in its Windows power settings.",
+        "schedule",
+    ),
     _rule(
         r"configured identity is incorrect|0x8000401A|-2146959334",
         "Excel couldn't start because nobody was logged on to the server.",
@@ -519,6 +537,12 @@ def last_step(run: Mapping[str, Any] | Any) -> str | None:
         if not text.startswith((ALERT_STEP, RECOVERY_STEP)):
             return text
     return None
+
+
+def never_started(run: Mapping[str, Any] | Any) -> bool:
+    """A scheduled start that didn't happen: no steps and no log, and nothing is wrong with
+    that."""
+    return str(_get(run, "error_summary") or "").startswith(MISSED_START)
 
 
 def run(run: Mapping[str, Any] | Any) -> Plain:

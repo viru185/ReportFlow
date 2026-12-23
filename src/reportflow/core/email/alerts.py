@@ -63,11 +63,15 @@ def alerted(record: RunRecord) -> bool:
     return any(s.text.startswith(ALERT_STEP) and s.state in ("ok", "warning") for s in record.steps)
 
 
-def owed_step(config: AppConfig, job: JobConfig) -> RunStep:
-    """The open step of an alert that is due and not sent yet."""
-    n = len(resolve_recipients(job, config, is_test=True).all_addresses())
+def owed_step(config: AppConfig, job: JobConfig | None) -> RunStep:
+    """The open step of an alert that is due and not sent yet. (Without a job: the settings
+    can't be read, so nobody knows yet who gets it.)"""
+    text = ALERT_STEP
+    if job is not None:
+        n = len(resolve_recipients(job, config, is_test=True).all_addresses())
+        text = f"{ALERT_STEP} to {n} test {'person' if n == 1 else 'people'}"
     return RunStep(
-        text=f"{ALERT_STEP} to {n} test {'person' if n == 1 else 'people'}",
+        text=text,
         started=datetime.now().isoformat(timespec="seconds"),
         note="it goes out as soon as ReportFlow is running and can reach the mail server",
     )
@@ -204,8 +208,9 @@ def build_failure_alert(
 ) -> tuple[EmailMessage, list[str]]:
     plain = explain.run_or_raw(record)
     host = os.environ.get("COMPUTERNAME", "the server")
+    did = "start" if explain.never_started(record) else "work"
     lines = [
-        ("", f"The scheduled run of “{job.name}” on {_when(record)} did not work."),
+        ("", f"The scheduled run of “{job.name}” on {_when(record)} did not {did}."),
         ("What happened", plain.headline),
     ]
     if plain.todo:
