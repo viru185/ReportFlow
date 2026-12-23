@@ -1,9 +1,11 @@
 """Recipient boxes: addresses and email groups as chips, with autocomplete.
 
 Type to search the email groups (Settings → Email groups) and every address the app already
-knows. While suggestions show, the first one is highlighted and Enter or Tab adds it (arrow
-keys pick another); otherwise Enter, Tab, ``,`` or ``;`` adds what you typed, and a pasted
-list is split. Each chip has its own ×, which is the only click that removes it, and
+knows. While suggestions show, Enter or Tab adds the highlighted one: the first, or the one
+picked with the arrow keys. Once the text is an address or a group's name in itself, it means
+exactly that: a suggestion is highlighted only if it is that one (or continues it), never one
+that merely contains it — else Enter adds what you typed, like ``,`` and ``;`` always do. A
+pasted list is split. Each chip has its own ×, which is the only click that removes it, and
 Backspace in the empty box removes the last chip. Text that is neither a known group nor an
 address stays in the box, outlined red, so nothing is silently dropped. Enter never reaches
 the dialog (it used to press Save).
@@ -98,11 +100,17 @@ GROUP_PREFIX = "👥 "
 # Light structural check; the service validates addresses fully when the job is saved.
 _EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
 _SEPARATORS = re.compile(r"[,;\n]")
+# An address that ends like the first is finished. One like the second ("….in") still may be on
+# its way to "….info", though not to "….in.example"; ".co" is mostly on its way to ".co.in".
+_FINISHED_RE = re.compile(r"\.(?:com|net|org|edu|gov|mil|int|biz|info)$", re.I)
+_COUNTRY_RE = re.compile(r"\.(?!co$)[a-z]{2}$", re.I)
 
 EMAIL = "email"
 GROUP = "group"
 
 CHIP_MIME = "application/x-reportflow-recipient"
+
+_EDIT_DONE_KEYS = (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab, Qt.Key.Key_Backtab)
 
 
 def is_address(text: str) -> bool:
@@ -163,21 +171,25 @@ class _Chip(QFrame):
 
 class _ChipEditor(QLineEdit):
     """An address chip being edited: the same pill shape, now a text box that grows with
-    the text. The box handles its keys (Enter saves, Esc cancels)."""
+    the text. The box handles its keys (Enter saves, Esc cancels). ``frame`` is what a chip
+    takes besides its text: the two are equally wide, so saving never wraps the row — which
+    would move the button just clicked away from under the pointer."""
 
-    def __init__(self, text: str, max_width: int) -> None:
+    def __init__(self, text: str, max_width: int, frame: int) -> None:
         super().__init__(text)
         self.setProperty("chipEditor", True)
         self.setFixedHeight(_Chip.HEIGHT)
         self.setAcceptDrops(False)
         self._max_width = max_width
+        self._frame = frame
         self.textChanged.connect(self._fit)
         self._fit()
         self.selectAll()
 
     def _fit(self) -> None:
-        width = self.fontMetrics().horizontalAdvance(self.text() or " ") + 30
-        self.setFixedWidth(max(140, min(width, self._max_width)))
+        width = self.fontMetrics().horizontalAdvance(self.text() or " ") + self._frame
+        # Emptied, it is still a box to type in; any address is wider than that.
+        self.setFixedWidth(max(self._frame + 24, min(width, self._max_width)))
 
 
 @dataclass
@@ -263,7 +275,13 @@ class RecipientField(QFrame):
         self._completer.activated.connect(self._on_completed)
         # Long addresses fit even when the box is narrow.
         self._popup = styled_completer(self._completer, min_width=300)
-        self._popup.setItemDelegate(_SuggestionDelegate(self._popup, self._completer))
+        self._popup.setItemDelegate(
+            _SuggestionDelegate(self._popup, self._completer, self._enter_row)
+        )
+        # An arrow key repaints only the rows it moves between, not the one lit until then.
+        self._popup.selectionModel().currentChanged.connect(
+            lambda *_: self._popup.viewport().update()
+        )
         self.edit.setCompleter(self._completer)
         # Installed after QCompleter's own filter, so this one sees keys first. Last in
         # __init__: the filter uses the popup, and the line edit gets events while it is laid out.
@@ -627,7 +645,8 @@ class RecipientField(QFrame):
         index = self.index_of(kind, value)
         margins = self._flow.contentsMargins()
         room = max(160, self.width() - margins.left() - margins.right())
-        editor = _ChipEditor(value, room)
+        frame = chip.sizeHint().width() - chip.label.fontMetrics().horizontalAdvance(value)
+        editor = _ChipEditor(value, room, frame)
         editor.installEventFilter(self)
         self._editor, self._editing = editor, (kind, value)
         self._flow.removeWidget(chip)
@@ -660,8 +679,9 @@ class RecipientField(QFrame):
 
     def _finish_edit(self, *, save: bool, refocus: bool = False) -> str | None:
         """Save (or cancel) an edit in progress. Returns why the text can't be saved — the
-        editor then stays open, outlined red (and keeps the keyboard if ``refocus``: Enter
-        was pressed, rather than a click elsewhere) — else None."""
+        editor then stays open, outlined red — else None. ``refocus``: a key ended the edit
+        rather than a click elsewhere, so the keyboard stays here (on the chip, or in the
+        editor that stays open)."""
         editor, editing = self._editor, self._editing
         if editor is None or editing is None:
             return None
@@ -669,10 +689,14 @@ class RecipientField(QFrame):
         parts = [p.strip() for p in _SEPARATORS.split(editor.text()) if p.strip()]
         if not save or parts == [value]:
             self._close_editor()
+            if refocus:
+                self._focus_chip(kind, value)
             return None
         if not parts:  # emptied: the person is removed, as if × were clicked
             self._close_editor()
             self._remove_token(kind, value)
+            if refocus and self.isVisible():  # an empty Cc or Bcc box folds away
+                self._focus_typing()
             return None
         found = self._classify(parts[0])
         if found is None:
@@ -696,9 +720,8 @@ class RecipientField(QFrame):
             self._add_token(extra, refused)
         self._report(refused)
         self.changed.emit()
-        chip = self.chip(new_kind, new_value)
-        if chip is not None and self.isVisible():
-            chip.setFocus(Qt.FocusReason.OtherFocusReason)
+        if refocus:  # not after a click elsewhere: the keyboard is there now, and stays there
+            self._focus_chip(new_kind, new_value)
 
         def undo() -> None:
             self._remove_token(new_kind, new_value)
@@ -926,6 +949,11 @@ class RecipientField(QFrame):
             return True
         return False
 
+    def _focus_chip(self, kind: str, value: str) -> None:
+        chip = self.chip(kind, value)
+        if chip is not None:
+            chip.setFocus(Qt.FocusReason.OtherFocusReason)
+
     def _focus_typing(self, *, at_start: bool = False) -> None:
         self.edit.setFocus(Qt.FocusReason.OtherFocusReason)
         self.edit.setCursorPosition(0 if at_start else len(self.edit.text()))
@@ -976,14 +1004,11 @@ class RecipientField(QFrame):
         kind = event.type()
         if kind == QEvent.Type.KeyPress:
             key = event.key()  # type: ignore[attr-defined]
-            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
+            if key in _EDIT_DONE_KEYS:
                 self._finish_edit(save=True, refocus=True)
                 return True  # never reaches the dialog's Save
             if key == Qt.Key.Key_Escape:
-                editing = self._close_editor()
-                chip = self.chip(*editing) if editing else None
-                if chip is not None:
-                    chip.setFocus(Qt.FocusReason.OtherFocusReason)
+                self._finish_edit(save=False, refocus=True)
                 return True  # cancels the edit, not the dialog
             if self._editor is not None and self._editor.property("invalid"):
                 self._editor.setProperty("invalid", False)
@@ -1053,6 +1078,13 @@ class RecipientField(QFrame):
             self._report(refused)
         elif self.property("invalid"):
             self._set_invalid(False)
+        QTimer.singleShot(0, self, self._show_enter_row)  # once the list shows this text
+
+    def _show_enter_row(self) -> None:
+        """A long list opens at its top; the row Enter adds may be further down."""
+        row = self._enter_row() if self._popup.isVisible() else QModelIndex()
+        if row.isValid():
+            self._popup.scrollTo(row)
 
     def _on_completed(self, text: str) -> None:
         """A suggestion was clicked (keys are handled in :meth:`_pick_from_popup`)."""
@@ -1068,15 +1100,32 @@ class RecipientField(QFrame):
         self._set_invalid(False)
         self.edit.setFocus()
 
+    def _enter_row(self) -> QModelIndex:
+        """The suggestion Enter or Tab adds (the highlighted one); invalid when it is the typed
+        text itself. The first row will do for a part of a name, but not for a whole address:
+        "ian.smith@…" also finds "brian.smith@…", who must not get Ian's report."""
+        picked = self._popup.currentIndex()
+        if picked.isValid():
+            return picked  # with the arrow keys
+        model = self._popup.model()
+        first = model.index(0, 0)
+        typed = self.edit.text().strip()
+        is_part_of_address = "@" in typed[1:]
+        if not first.isValid() or (not is_part_of_address and self._classify(typed) is None):
+            return first
+        shown = Qt.ItemDataRole.DisplayRole  # both searches ignore upper and lower case
+        for row in model.match(first, shown, typed, 1, Qt.MatchFlag.MatchFixedString):
+            return row
+        if is_part_of_address:
+            for row in model.match(first, shown, typed, -1, Qt.MatchFlag.MatchStartsWith):
+                if _continues(typed, _row_text(row)):
+                    return row
+        return QModelIndex()
+
     def _pick_from_popup(self) -> None:
-        """Enter or Tab while suggestions show: add the highlighted one — or the first."""
-        popup = self._popup
-        index = popup.currentIndex()
-        model = popup.model()
-        if not index.isValid() and model is not None and model.rowCount() > 0:
-            index = model.index(0, 0)
-        text = str(index.data(Qt.ItemDataRole.DisplayRole) or "") if index.isValid() else ""
-        popup.hide()  # before adding: adding rebuilds the suggestion list
+        """Enter or Tab while suggestions show: add the highlighted one, or what was typed."""
+        text = _row_text(self._enter_row())
+        self._popup.hide()  # before adding: adding rebuilds the suggestion list
         if text:
             self._pick(text)
         else:
@@ -1127,6 +1176,17 @@ class RecipientField(QFrame):
                 self.chips()[-1].setFocus(Qt.FocusReason.OtherFocusReason)  # select the last
                 return True
         return super().eventFilter(watched, event)
+
+
+def _continues(typed: str, address: str) -> bool:
+    """``address`` begins with ``typed``: is that on its way there, or an address of its own?"""
+    if _FINISHED_RE.search(typed):
+        return False
+    return not (address[len(typed) :].startswith(".") and _COUNTRY_RE.search(typed))
+
+
+def _row_text(index: QModelIndex) -> str:
+    return str(index.data(Qt.ItemDataRole.DisplayRole) or "") if index.isValid() else ""
 
 
 def _ignored(ignore: Ignore, box: RecipientField, kind: str, value: str) -> bool:
@@ -1187,18 +1247,24 @@ _COUNT_ROLE = Qt.ItemDataRole.UserRole + 7  # a group suggestion's member count
 
 
 class _SuggestionDelegate(PopupItemDelegate):
-    """Suggestion rows: what you typed in bold, a group's size beside its name, and the first
-    row highlighted while nothing is picked — it is what Enter adds."""
+    """Suggestion rows: what you typed in bold, a group's size beside its name, and the row
+    Enter adds highlighted (none, when Enter adds the typed text itself)."""
 
-    def __init__(self, view: QAbstractItemView, completer: QCompleter) -> None:
+    def __init__(
+        self,
+        view: QAbstractItemView,
+        completer: QCompleter,
+        enter_row: Callable[[], QModelIndex],
+    ) -> None:
         super().__init__(view)
-        self._view = view
         self._completer = completer
+        self._enter_row = enter_row
 
     def is_highlighted(self, option: Any, index: QModelIndex | QPersistentModelIndex) -> bool:
         if super().is_highlighted(option, index):
             return True
-        return index.row() == 0 and not self._view.currentIndex().isValid()
+        row = self._enter_row()
+        return row.isValid() and row.row() == index.row()
 
     def paint_text(
         self,

@@ -198,10 +198,11 @@ email uses, and **Edit email template…**), then the two recipient lists, **Pro
 **+ Cc** or **+ Bcc** — a list that already has someone in its Cc or Bcc shows them open.
 
 - Each box holds addresses and [email groups](#groups) as chips. Start typing to see suggestions
-  — every group and every address the app already knows, with what you typed in bold. The first
-  suggestion is highlighted: **Enter** or **Tab** adds it, or use the arrow keys to pick another.
-  With no suggestions, **Enter**, **Tab**, a comma or a semicolon adds what you typed. A pasted
-  list is split into chips.
+  — every group and every address the app already knows, with what you typed in bold. **Enter**
+  or **Tab** adds the highlighted suggestion; the arrow keys pick another. Once you have typed a
+  whole address or a group's full name, that is what gets added: a similar one in the list is
+  not highlighted. With no suggestions, **Enter**, **Tab**, a comma or a semicolon adds what you
+  typed. A pasted list is split into chips.
 - Only a chip's **×** removes it. **Backspace** in an empty box removes the last chip.
 - Text that is neither a group nor an address stays in the box, outlined in red, until you fix it.
 - Suggestions only offer people who aren't in the list yet.

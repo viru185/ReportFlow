@@ -239,6 +239,141 @@ def test_enter_with_nothing_highlighted_adds_the_first_match(qtbot, typing):
     assert to.emails() == ["maria.oconnell@office.example.com"]
 
 
+LOOKALIKES = [
+    "anita.shah@corp.example.com",
+    "brian.smith@corp.example.com",
+    "it-ops@corp.example.com",
+    "nita.shah@corp.example.com",
+    "ops@corp.example.com",
+    "raj@corp.example.comm",
+    "sales@corp.example.com.au",
+    "zoe@corp.example.co.in",
+]
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Tab])
+@pytest.mark.parametrize(
+    ("typed", "added"),
+    [
+        # A whole address is that address, though the list shows others that contain it ...
+        ("ian.smith@corp.example.com", "ian.smith@corp.example.com"),
+        ("nita.shah@corp.example.com", "nita.shah@corp.example.com"),
+        ("Ops@Corp.example.com", "ops@corp.example.com"),
+        ("sales@corp.example.com", "sales@corp.example.com"),
+        # ... and so is a group's whole name (listed after "Night Ops").
+        ("ops", {"group": "Ops"}),
+        # An address on its way to a known one is completed; a part of a name finds the first.
+        ("nita.shah@corp", "nita.shah@corp.example.com"),
+        ("nita.shah@corp.exa", "nita.shah@corp.example.com"),
+        ("zoe@corp.example.co", "zoe@corp.example.co.in"),
+        ("raj@corp.example.com", "raj@corp.example.com"),  # not the mistyped one in the list
+        ("shah", "anita.shah@corp.example.com"),
+        ("@corp", "anita.shah@corp.example.com"),
+    ],
+)
+def test_a_lookalike_is_never_added_for_what_was_typed(qtbot, typed, added, key):
+    to = RecipientField()
+    qtbot.addWidget(to)
+    groups = {"Night Ops": ["n@corp.example.com"], "Ops": ["o@corp.example.com"]}
+    RecipientSet({"To": to}, groups=groups, addresses=LOOKALIKES)
+    to.show()
+    qtbot.waitExposed(to)
+    to.edit.setFocus()
+    qtbot.keyClicks(to.edit, typed)
+    popup = to._completer.popup()
+    qtbot.waitUntil(popup.isVisible, timeout=2000)
+    lit = _highlighted(popup)
+    qtbot.keyClick(popup, key)
+    assert to.entries() == [added] and to.edit.text() == ""
+    # The list never points at anyone else: what is highlighted is what was added.
+    name = added["group"] if isinstance(added, dict) else added
+    assert lit == ([name] if name in [*LOOKALIKES, *groups] else [])
+
+
+def test_someone_already_in_the_list_is_not_swapped_for_a_lookalike(qtbot):
+    from reportflow.ui.feedback import InlineNotice
+
+    to, cc, notice = RecipientField(), RecipientField(), InlineNotice()
+    for widget in (to, cc, notice):
+        qtbot.addWidget(widget)
+    RecipientSet({"To": to, "Cc": cc}, addresses=LOOKALIKES, notice=notice)
+    to.set_entries(["nita.shah@corp.example.com"])
+    cc.show()
+    qtbot.waitExposed(cc)
+    cc.edit.setFocus()
+    qtbot.keyClicks(cc.edit, "nita.shah@corp.example.com")
+    popup = cc._completer.popup()
+    qtbot.waitUntil(popup.isVisible, timeout=2000)  # it offers Anita only: Nita is in To
+    assert _highlighted(popup) == []
+    qtbot.keyClick(popup, Qt.Key.Key_Return)
+    assert cc.entries() == [] and "already in To" in notice.plain
+
+
+def test_the_arrow_keys_still_pick_a_lookalike(qtbot):
+    to = RecipientField()
+    qtbot.addWidget(to)
+    RecipientSet({"To": to}, addresses=LOOKALIKES)
+    to.show()
+    qtbot.waitExposed(to)
+    to.edit.setFocus()
+    qtbot.keyClicks(to.edit, "ian.smith@corp.example.com")
+    popup = to._completer.popup()
+    qtbot.waitUntil(popup.isVisible, timeout=2000)
+    qtbot.keyClick(popup, Qt.Key.Key_Down)
+    assert _highlighted(popup) == ["brian.smith@corp.example.com"]
+    qtbot.keyClick(popup, Qt.Key.Key_Return)
+    assert to.emails() == ["brian.smith@corp.example.com"]
+
+
+def _painted(popup) -> list[str]:
+    """The suggestions that look highlighted on the screen: the accent pill is there."""
+    from PySide6.QtGui import QColor
+
+    from reportflow.ui.style import ACCENT
+
+    shot, model, lit = popup.viewport().grab(), popup.model(), []
+    image, ratio = shot.toImage(), shot.devicePixelRatio()
+    for i in range(model.rowCount()):
+        rect = popup.visualRect(model.index(i, 0))
+        x, y = rect.left() + 4, rect.center().y()
+        if popup.viewport().rect().contains(x, y):
+            color = image.pixelColor(int(x * ratio), int(y * ratio))
+            lit += [model.index(i, 0).data()] if color == QColor(ACCENT) else []
+    return lit
+
+
+def test_one_suggestion_is_lit_and_an_arrow_key_moves_it(qtbot, monkeypatch):
+    to = RecipientField()
+    qtbot.addWidget(to)
+    who = ["o@corp.example.com"]
+    groups = {"Day Ops": who, "Night Ops": who, "Ops": who}
+    RecipientSet({"To": to}, groups=groups)
+    to.show()
+    qtbot.waitExposed(to)
+    to.edit.setFocus()
+    qtbot.keyClicks(to.edit, "Ops")
+    popup = to._completer.popup()
+    qtbot.waitUntil(lambda: popup.isVisible() and _painted(popup) == ["Ops"], timeout=2000)
+    repainted = []
+    monkeypatch.setattr(popup.viewport(), "update", lambda *a: repainted.append(a))
+    qtbot.keyClick(popup, Qt.Key.Key_Down)  # the first row; "Ops" is not next to it
+    assert repainted == [()] and _painted(popup) == ["Day Ops"]
+
+
+def test_the_suggestion_enter_adds_is_scrolled_into_view(qtbot):
+    to = RecipientField()
+    qtbot.addWidget(to)
+    others = [f"{name}smith@corp.example.com" for name in "abcdefghijklmnop"]
+    RecipientSet({"To": to}, addresses=[*others, "smith@corp.example.com"])
+    to.show()
+    qtbot.waitExposed(to)
+    to.edit.setFocus()
+    qtbot.keyClicks(to.edit, "smith@")
+    popup = to._completer.popup()
+    qtbot.waitUntil(popup.isVisible, timeout=2000)
+    qtbot.waitUntil(lambda: _painted(popup) == ["smith@corp.example.com"], timeout=2000)
+
+
 def test_tab_picks_too_and_the_list_then_offers_the_rest(qtbot, typing):
     to, popup = typing
     qtbot.keyClick(popup, Qt.Key.Key_Down)
@@ -297,3 +432,10 @@ def _opt():
     from PySide6.QtWidgets import QStyleOptionViewItem
 
     return QStyleOptionViewItem()
+
+
+def _highlighted(popup) -> list[str]:
+    """The suggestions drawn highlighted."""
+    model = popup.model()
+    rows = [model.index(i, 0) for i in range(model.rowCount())]
+    return [row.data() for row in rows if popup.itemDelegate().is_highlighted(_opt(), row)]

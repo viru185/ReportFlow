@@ -179,6 +179,96 @@ def test_esc_cancels_an_edit_and_emptying_it_removes_the_person(qtbot, prod):
     assert _values(to) == [MARY]
 
 
+def test_clicking_away_saves_an_edit_and_leaves_the_keyboard_there(qtbot):
+    from PySide6.QtWidgets import QLineEdit, QPushButton, QVBoxLayout, QWidget
+
+    window = QWidget()
+    qtbot.addWidget(window)
+    column = QVBoxLayout(window)
+    to, subject, save = RecipientField(), QLineEdit(), QPushButton("Save")
+    for widget in (to, subject, save):
+        column.addWidget(widget)
+    saved: list[list[str]] = []
+    save.clicked.connect(lambda: saved.append(to.emails()))
+    _type(to, f"{BOSS}, mary@corp.exmaple.com")
+    window.resize(500, 200)
+    window.show()
+    with qtbot.waitActive(window):
+        window.activateWindow()
+
+    def click(widget):
+        # Through the window, as Windows does: a widget-level click would skip the focus change.
+        at = widget.mapTo(window, widget.rect().center())
+        qtbot.mousePress(window.windowHandle(), Qt.MouseButton.LeftButton, pos=at)
+        qtbot.wait(20)
+        qtbot.mouseRelease(window.windowHandle(), Qt.MouseButton.LeftButton, pos=at)
+        qtbot.wait(20)
+
+    to.begin_edit(EMAIL, "mary@corp.exmaple.com").setText(MARY)
+    click(subject)
+    assert to.emails() == [BOSS, MARY]
+    assert window.focusWidget() is subject  # typing goes where the user clicked
+    to.begin_edit(EMAIL, MARY).setText(OPS)
+    click(save)
+    assert saved == [[BOSS, OPS]]  # one click is enough
+
+
+def test_the_keys_that_end_an_edit_keep_the_keyboard_in_the_box(qtbot, prod):
+    _rs, to, *_ = prod
+    _type(to, f"{BOSS}, {MARY}")
+    with qtbot.waitActive(to):
+        to.activateWindow()
+    for key, text, focused in (
+        (Qt.Key.Key_Return, OPS, OPS),
+        (Qt.Key.Key_Tab, MARY, MARY),
+        (Qt.Key.Key_Return, MARY, MARY),  # nothing changed
+        (Qt.Key.Key_Escape, "half", MARY),
+        (Qt.Key.Key_Backtab, OPS, OPS),
+        (Qt.Key.Key_Tab, MARY, MARY),
+    ):
+        editor = to.begin_edit(EMAIL, to.emails()[-1])
+        editor.setText(text)
+        qtbot.keyClick(editor, key)
+        qtbot.waitUntil(lambda who=focused: to.focusWidget() is to.chip(EMAIL, who))
+    editor = to.begin_edit(EMAIL, MARY)
+    editor.setText("")  # removes her: on to typing the replacement
+    qtbot.keyClick(editor, Qt.Key.Key_Return)
+    assert to.emails() == [BOSS] and to.focusWidget() is to.edit
+
+
+@pytest.mark.parametrize("who", [MARY, "jo@x.org"])
+def test_the_editor_is_as_wide_as_the_chip_it_becomes(qtbot, prod, who):
+    """Else saving can wrap the row, and the button just pressed moves away from the pointer."""
+    _rs, to, *_ = prod
+    _type(to, who)
+    width = to.chip(EMAIL, who).sizeHint().width()
+    editor = to.begin_edit(EMAIL, who)
+    assert editor.width() == width
+    editor.clear()
+    assert 40 < editor.width() <= width  # still a box to type in
+
+
+def test_the_keyboard_never_goes_into_a_box_that_folds_away(qtbot):
+    """The Email tab hides an empty Cc: what you typed next was invisible, and saved."""
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+    window = QWidget()
+    qtbot.addWidget(window)
+    column = QVBoxLayout(window)
+    to, cc = RecipientField(), RecipientField()
+    column.addWidget(to)
+    column.addWidget(cc)
+    cc.changed.connect(lambda: cc.setVisible(bool(cc.emails())))
+    window.show()
+    _type(cc, MARY)
+    with qtbot.waitActive(window):
+        window.activateWindow()
+    editor = cc.begin_edit(EMAIL, MARY)
+    editor.setText("")
+    qtbot.keyClick(editor, Qt.Key.Key_Return)
+    assert cc.emails() == [] and cc.isHidden() and window.focusWidget() is not cc.edit
+
+
 def test_an_edit_that_cant_be_saved_stays_red_and_blocks_save(qtbot, prod):
     _rs, to, cc, _bcc, notice = prod
     _type(to, f"{BOSS}, {MARY}")
