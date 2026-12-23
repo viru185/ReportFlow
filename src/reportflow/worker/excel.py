@@ -278,6 +278,23 @@ def _chart_sources(chart: Any, sheet_names: list[str]) -> list[str]:
     return list(found)
 
 
+def _nothing_to_fill(sheet: xw.Sheet) -> bool:
+    """True when a worksheet has nothing that could bring data: no values, no formulas, no
+    query or table. Such a sheet (charts only, a cover picture) may stay without values.
+    Anything that can't be read counts as something."""
+    try:
+        api = sheet.api
+        return (
+            api.UsedRange.HasFormula is False  # None: some cells have one
+            and not _has_any_value(sheet.used_range.value)
+            and int(api.QueryTables.Count) == 0  # "remove data before saving" leaves it blank
+            and int(api.ListObjects.Count) == 0
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Could not tell whether a sheet can bring data: {}", e)
+        return False
+
+
 def _ungroup_tabs(book: xw.Book) -> None:
     """Leave one tab selected. A workbook saved with several tabs selected together prints all
     of them for each one, so a PDF would show sheets nobody ticked."""
@@ -421,8 +438,9 @@ class ExcelRun:
         # Per-sheet populated counts captured at open (the template's cached values) —
         # the settle loop's "expected shape" for each selected sheet of the OPEN workbook.
         self.baseline_counts: dict[str, int] = {}
-        # Of the open workbook: tabs without cells (chart tabs), and which worksheets each
-        # included chart tab draws from.
+        # Of the open workbook: worksheets nothing could fill (charts or pictures only), tabs
+        # without cells (chart tabs), and which worksheets each included chart tab draws from.
+        self._pages_without_data: set[str] = set()
         self._tabs_without_cells: set[str] = set()
         self._chart_tab_sources: dict[str, list[str]] = {}
         # Deliver-anyway notes when settling gave up (sheets still lagging/changing) for the
@@ -878,6 +896,11 @@ class ExcelRun:
             if name in self._tabs_without_cells
         }
         self.baseline_counts = _count_values_by_sheet(book, self._sheets_to_watch(sheet_names))
+        self._pages_without_data = {
+            name
+            for name in self._with_cells(sheet_names)
+            if not self.baseline_counts[name] and _nothing_to_fill(book.sheets[name])
+        }
         self.settle_warnings = []  # per-workbook, like the baselines
         logger.info("Opening populated-cell baselines: {}", self.baseline_counts)
         # The fragile startup+open is done; let other worker processes start their Excel now.
@@ -1134,6 +1157,9 @@ class ExcelRun:
         An all-empty used range means the refresh silently yielded nothing (add-in not
         loaded, no data access for this account, …) — shipping a blank report as
         "success" is the one outcome the user must never see.
+
+        Charts and pictures excuse only a page that never had anything to fill (a GRAPHS
+        sheet, a cover): a logo on a data sheet doesn't make up for the missing data.
         """
         for name in self._with_cells(sheet_names):
             self._check_deadline(f"validating sheet {name}")
@@ -1142,17 +1168,14 @@ class ExcelRun:
             if _has_any_value(values):
                 continue
             drawn = _drawn_content(sheet.api)
-            if drawn:  # charts / pictures only: content, not an empty report
-                counts = {k: drawn.count(k) for k in dict.fromkeys(drawn)}
-                logger.info(
-                    "Sheet {!r} has no cell values but shows {} — not empty",
-                    name,
-                    ", ".join(f"{n} {k}(s)" for k, n in counts.items()),
-                )
+            shows = ", ".join(f"{drawn.count(k)} {k}(s)" for k in dict.fromkeys(drawn))
+            if drawn and name in self._pages_without_data:
+                logger.info("Sheet {!r} has no cell values but shows {} — not empty", name, shows)
                 continue
+            left = f"no cell values, only {shows}" if drawn else "no cell values"
             raise ExcelJobError(
-                f"sheet {name!r} came out EMPTY after refresh (no cell values, charts or "
-                "pictures) — the data source produced nothing. Check the worker log's COM "
+                f"sheet {name!r} came out EMPTY after refresh ({left}) — "
+                "the data source produced nothing. Check the worker log's COM "
                 "add-in list and whether the service account has access to the data source "
                 "(e.g. PI)."
             )

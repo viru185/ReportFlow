@@ -73,8 +73,10 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   code: dcomcnfg → Microsoft Excel Application → Identity. The worker only records a PID that is
   a live EXCEL.EXE (`worker/excel.py`, 939022e); the plain words are in `core/explain.py`, the
   how-to in the guide's `{#excelidentity}`.
-- **A sheet of charts only is not empty (0.17).** The empty-sheet check counted cells only and
-  failed a GRAPHS sheet; it now counts chart objects and shapes too (5bceeac).
+- **A sheet of charts only is not empty (0.17) — a data sheet with a logo is (0.17.1).** Drawings
+  excuse a sheet without values only when nothing on it could have brought data when the workbook
+  was opened: no values, formulas, queries or tables (`worker/excel.py::_nothing_to_fill`, read at
+  opening because freezing removes the formulas). Letting any drawing count emailed empty reports.
 - **xlwings closes other people's Excel (0.17.1).** Its `Apps.cleanup` runs `taskkill` on every
   EXCEL.EXE whose window it can't see, after each quit()/kill() and at exit: parallel runs that are
   still starting, everyone else on the server. `worker/excel.py` replaces it on import. We end only
