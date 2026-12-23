@@ -87,7 +87,9 @@ contract can change freely; the CONFIG cannot — old job shapes must keep loadi
   or found. Use `tab_names()` / `_tab()` (`Workbook.Sheets`) for whatever is about tabs, and
   `_with_cells()` for whatever reads cells. PDFs: export the tab itself, never `Sheet.to_pdf` (it
   prints the whole workbook with the other worksheets hidden), and ungroup first — Excel prints all
-  tabs that are selected together. Never `Select` in a hidden workbook window: Excel can crash.
+  tabs that are selected together. Never `Select` a hidden tab (it fails, and `SelectedSheets` can
+  list some) or in a hidden workbook window (Excel can crash). A chart loses its data with its
+  sheet, except a pivot chart: don't warn there, its pivot sheet would email all the raw data.
 
 - **PI DataLink returns `#NAME?` under LocalSystem.** It's a *VSTO* add-in using
   Windows-integrated security: it cannot load with no user profile (the account shows as

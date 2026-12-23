@@ -230,8 +230,15 @@ def _build_workbook(
                     pdf_paths = [combined]
             else:
                 pdf_paths = run.export_pdfs(book, pdf_sheets, task.output_pdf_path)
+        excel_names = [s.name for s in task.sheets if s.excel]
         if task.unselected_sheets != "keep":
             run.drop_unselected_sheets(book, names, mode=task.unselected_sheets)
+            # Only the charts that are not in the emailed file: that one is checked below.
+            local_only = [name for name in names if name not in excel_names]
+            broken = run.broken_chart_warnings(local_only, tab_names(book), "saved")
+            if broken:
+                run._warn("; ".join(broken))
+                warnings.extend(broken)
         # Hidden is relevant only to Excel-selected sheets; PDF-only/local-only sheets
         # stay visible so an entirely PDF-only run still saves an inspectable workbook.
         visible = [s.name for s in task.sheets if not (s.excel and s.hidden)]
@@ -241,7 +248,6 @@ def _build_workbook(
             run.hide_sheets(book, hidden)
         output = run.save_output(book, task.output_xlsx_path)
         attachments: list[Path] = []
-        excel_names = [s.name for s in task.sheets if s.excel]
         if excel_names:
             run.drop_unselected_sheets(book, excel_names, mode="remove")
             actual = tab_names(book)
@@ -258,7 +264,7 @@ def _build_workbook(
                 "file (is the workbook's structure protected?)"
                 for name in left
             ]
-            notes.extend(run.broken_chart_warnings(actual))
+            notes.extend(run.broken_chart_warnings(actual, actual, "emailed"))
             if notes:
                 run._warn("; ".join(notes))
                 warnings.extend(notes)

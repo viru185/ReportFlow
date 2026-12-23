@@ -19,7 +19,13 @@ from pypdf import PdfReader
 from reportflow.core import explain
 from reportflow.core.ipc import RunStatus, SheetTask
 from reportflow.worker.cleanup import blank_out_values
-from reportflow.worker.excel import ExcelRun, _chart_sources, _sheets_in_formula, _ungroup_tabs
+from reportflow.worker.excel import (
+    ExcelRun,
+    _chart_sources,
+    _is_pivot_chart,
+    _sheets_in_formula,
+    _ungroup_tabs,
+)
 
 # -- what a chart tab reads from ----------------------------------------------------------
 
@@ -68,14 +74,43 @@ def test_waiting_for_data_watches_the_sheets_a_chart_tab_reads_from():
 
 def test_a_chart_tab_sent_without_its_data_is_a_warning():
     run = _run_with_trend()
-    assert run.broken_chart_warnings(["Trend", "Data", "Raw"]) == []
-    assert run.broken_chart_warnings(["Data"]) == []  # the chart isn't sent
-    (text,) = run.broken_chart_warnings(["Trend", "Data"])
+
+    def emailed(*tabs):
+        return run.broken_chart_warnings(list(tabs), list(tabs), "emailed")
+
+    assert emailed("Trend", "Data", "Raw") == []
+    assert emailed("Data") == []  # the chart isn't sent
+    (text,) = emailed("Trend", "Data")
     said = explain.warning(text)
     assert said is not None
-    assert "“Trend” is broken" in said.headline
+    assert "“Trend” is broken in the emailed Excel file" in said.headline
     assert "“Raw”" in said.headline
     assert "Hide in Excel" in said.todo
+    assert "recipients can unhide it" in said.todo  # never send raw data unnoticed
+
+
+def test_a_chart_tab_saved_without_its_data_is_a_warning_of_its_own():
+    run = _run_with_trend()
+    assert run.broken_chart_warnings([], ["Trend"], "saved") == []  # it is emailed as well
+    (text,) = run.broken_chart_warnings(["Trend"], ["Trend", "Data"], "saved")
+    said = explain.warning(text)
+    assert said is not None
+    assert "“Trend” is broken in the Excel file in the output folder" in said.headline
+    assert "“Raw”" in said.headline
+    assert "Keep them, hidden" in said.todo
+    assert "Email as Excel" not in said.todo
+
+
+def test_a_pivot_chart_is_right_without_its_data():
+    """Excel turns it into fixed values, and its pivot sheet would send all the raw data."""
+    run = _run_with_trend()
+    run._pivot_charts = {"Trend"}
+    assert run.broken_chart_warnings(["Trend"], ["Trend"], "emailed") == []
+    assert run.broken_chart_warnings(["Trend"], ["Trend"], "saved") == []
+    assert run._sheets_to_watch(["Trend"]) == ["Data", "Raw"]  # its data still has to arrive
+    assert _is_pivot_chart(SimpleNamespace(PivotLayout=object()))
+    assert not _is_pivot_chart(SimpleNamespace(PivotLayout=None))
+    assert not _is_pivot_chart(SimpleNamespace())  # a macro sheet
 
 
 def test_a_chart_tab_has_no_cells_to_check_or_freeze():
@@ -244,6 +279,9 @@ def workbooks(tmp_path_factory):
     return folder
 
 
+_CHART_PART = re.compile(r"charts/chart\d+\.xml$")
+
+
 def _pages(path: Path) -> list[str]:
     return [" ".join(page.extract_text().split()) for page in PdfReader(path).pages]
 
@@ -316,6 +354,45 @@ def test_a_hidden_tab_selected_with_others_does_not_disturb(workbooks, tmp_path)
 
 
 @pytest.mark.excel
+def test_a_pivot_chart_is_sent_whole_without_its_data(tmp_path):
+    """Raw data -> a pivot table on "Pivot" -> its chart on a tab of its own."""
+    import xlwings as xw
+
+    source = tmp_path / "pivot.xlsx"
+    app = xw.App(visible=False, add_book=False)
+    try:
+        app.api.DisplayAlerts = False
+        book = app.books.add()
+        book.sheets[0].name = "Raw"
+        rows = [[f"Unit {i % 3}", f"secret {i}", i * 11] for i in range(1, 13)]
+        book.sheets[0].range("A1").value = [["Unit", "Note", "MW"], *rows]
+        sheet = book.sheets.add("Pivot", after="Raw").api
+        cache = book.api.PivotCaches().Create(SourceType=1, SourceData="Raw!R1C1:R13C3")
+        table = cache.CreatePivotTable(TableDestination="Pivot!R3C1", TableName="PT")
+        table.PivotFields("Unit").Orientation = 1
+        table.AddDataField(table.PivotFields("MW"), "Sum of MW", -4157)
+        chart = book.api.Charts.Add(After=book.api.Sheets(2))
+        chart.SetSourceData(sheet.Range("A3:B7"))
+        chart.Name = "Pivot chart"
+        book.save(str(source))
+        book.close()
+    finally:
+        app.quit()
+    result = _run(tmp_path, tmp_path, ["Pivot chart"], input_excel_path=source)
+    assert result.warnings == []
+    for path in (tmp_path / "out.xlsx", tmp_path / "out_email.xlsx"):
+        assert _states(path) == {"Pivot chart": "visible"}
+        with ZipFile(path) as archive:
+            parts = {
+                name: archive.read(name).decode(errors="replace") for name in archive.namelist()
+            }
+        (chart,) = (xml for name, xml in parts.items() if _CHART_PART.search(name))
+        assert "#REF!" not in chart
+        assert all(f">{total}<" in chart for total in (330, 242, 286))
+        assert not [name for name, xml in parts.items() if "secret" in xml]
+
+
+@pytest.mark.excel
 def test_a_chart_tab_alone_with_its_data_hidden_or_missing(workbooks, tmp_path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
@@ -329,6 +406,17 @@ def test_a_chart_tab_alone_with_its_data_hidden_or_missing(workbooks, tmp_path):
     result = _run(workbooks, tmp_path / "b", both)
     assert _states(tmp_path / "b" / "out_email.xlsx") == {"Data": "hidden", "Trend": "visible"}
     assert result.warnings == []
+
+
+@pytest.mark.excel
+def test_a_chart_tab_sent_as_pdf_only_is_broken_in_the_saved_file(workbooks, tmp_path):
+    result = _run(workbooks, tmp_path, [SheetTask(name="Trend", excel=False)])
+    assert "Data 6" in _pages(tmp_path / "Trend.pdf")[0]
+    with ZipFile(tmp_path / "out.xlsx") as archive:
+        charts = [archive.read(n).decode() for n in archive.namelist() if _CHART_PART.search(n)]
+    assert "#REF!" in charts[0]
+    (warning,) = result.warnings
+    assert "'Trend' reads from sheet 'Data', which is not in the saved Excel file" in warning
 
 
 @pytest.mark.excel

@@ -2,12 +2,13 @@
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
 from reportflow.core import explain
 from reportflow.core.ipc import SheetTask, WorkbookTask, WorkerRequest
+from reportflow.worker import runner
 from reportflow.worker.excel import ExcelJobError, ExcelRun
 from reportflow.worker.runner import _build_workbook, _validate_output_paths
 
@@ -41,7 +42,9 @@ def _book(*worksheets, chart_tabs=()):
     )
 
 
-def test_required_pi_fails_before_using_pasted_or_cached_workbook(tmp_path):
+def test_required_pi_fails_before_using_pasted_or_cached_workbook(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "disabled_pi_addins", lambda: [])  # not this computer's Excel
+    monkeypatch.setattr(runner, "untrusted_pi_addins", lambda: [])
     request = _request(tmp_path, require_pi_datalink=True, fail_if_sheet_has_errors=False)
     run = Mock(spec=ExcelRun)
     run.pi_datalink_connected = False
@@ -58,6 +61,7 @@ def test_failed_sheet_removal_cannot_produce_an_excel_email_attachment(tmp_path)
     run.scan_error_cells.return_value = {}
     run.settle_warnings = []
     run.freeze_sheets.return_value = []  # 0.16: the freeze reports its warnings
+    run.broken_chart_warnings.return_value = []
     run.save_output.return_value = task.output_xlsx_path
     with pytest.raises(ExcelJobError, match="sheet selection failed"):
         _build_workbook(run, request, task)
@@ -84,6 +88,30 @@ def test_a_chart_tab_excel_will_not_remove_is_a_warning_not_a_failure(tmp_path):
     said = explain.warning(warnings[0])
     assert said is not None
     assert said.headline.startswith("“Trend” isn't ticked")
+
+
+def test_a_broken_chart_is_reported_for_the_file_it_is_broken_in(tmp_path):
+    """A chart that isn't emailed as Excel is still in the file in the output folder."""
+    request = _request(tmp_path)
+    task = request.workbooks[0]
+    task.sheets = [SheetTask(name="Report"), SheetTask(name="Trend", excel=False)]
+    run = Mock(spec=ExcelRun)
+    run.open_workbook.return_value = _book("Report", chart_tabs=["Trend"])
+    run.scan_error_cells.return_value = {}
+    run.settle_warnings = []
+    run.freeze_sheets.return_value = []
+    run.export_pdfs.return_value = []
+    run.opened_read_only = False
+    run.broken_chart_warnings.side_effect = lambda charts, kept, file: [f"{file} chart"]
+    run.save_output.return_value = task.output_xlsx_path
+    _, _, _, warnings = _build_workbook(run, request, task)
+    tabs = ["Report", "Trend"]  # this fake book keeps every tab
+    assert run.broken_chart_warnings.call_args_list == [
+        call(["Trend"], tabs, "saved"),
+        call(tabs, tabs, "emailed"),
+    ]
+    assert warnings[0] == "saved chart"
+    assert warnings[-1] == "emailed chart"
 
 
 def test_output_cannot_overwrite_another_input(tmp_path):
@@ -115,7 +143,8 @@ def test_combined_pdf_keeps_distinct_sheets_with_same_sanitized_name(tmp_path):
     task.pdf_mode = "combined"
     task.sheets = [SheetTask(name="A<B", excel=False), SheetTask(name="A>B", excel=False)]
     run = Mock(spec=ExcelRun)
-    run.open_workbook.return_value = SimpleNamespace(sheets=[])
+    run.open_workbook.return_value = _book()
+    run.broken_chart_warnings.return_value = []
     run.scan_error_cells.return_value = {}
     run.settle_warnings = []
     run.freeze_sheets.return_value = []  # 0.16: the freeze reports its warnings

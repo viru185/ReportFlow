@@ -332,10 +332,20 @@ _WARNINGS: list[_Rule] = [
     ),
     _rule(
         r"chart tab (?P<q>['\"])(?P<sheet>.+?)(?P=q) reads from sheet "
-        r"(?P<p>['\"])(?P<source>.+?)(?P=p), which is not in",
+        r"(?P<p>['\"])(?P<source>.+?)(?P=p), which is not in the saved",
+        "The chart “{sheet}” is broken in the Excel file in the output folder: the sheet it "
+        "reads from, “{source}”, isn't in that file.",
+        "PDFs are fine. To repair the Excel file too, edit the job: General tab → “Sheets not "
+        "used” → “Keep them, hidden”.",
+        "attachments",
+    ),
+    _rule(
+        r"chart tab (?P<q>['\"])(?P<sheet>.+?)(?P=q) reads from sheet "
+        r"(?P<p>['\"])(?P<source>.+?)(?P=p), which is not in the emailed",
         "The chart “{sheet}” is broken in the emailed Excel file: the sheet it reads from, "
         "“{source}”, isn't in that file.",
-        "Edit the job: tick “Email as Excel” and “Hide in Excel” for that sheet too.",
+        "Edit the job: tick “Email as Excel” and “Hide in Excel” for that sheet too (recipients "
+        "can unhide it), or send the chart as PDF only.",
         "attachments",
     ),
     _rule(

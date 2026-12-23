@@ -278,6 +278,15 @@ def _chart_sources(chart: Any, sheet_names: list[str]) -> list[str]:
     return list(found)
 
 
+def _is_pivot_chart(chart: Any) -> bool:
+    """True for the chart of a pivot table. When its pivot sheet goes, Excel turns it into fixed
+    values: unlike any other chart it stays right without its data."""
+    try:
+        return chart.PivotLayout is not None
+    except Exception:  # noqa: BLE001 — a macro or dialog sheet
+        return False
+
+
 def _nothing_to_fill(sheet: xw.Sheet) -> bool:
     """True when a worksheet has nothing that could bring data: no values, no formulas, no
     query or table. Such a sheet (charts only, a cover picture) may stay without values.
@@ -444,6 +453,7 @@ class ExcelRun:
         self._pages_without_data: set[str] = set()
         self._tabs_without_cells: set[str] = set()
         self._chart_tab_sources: dict[str, list[str]] = {}
+        self._pivot_charts: set[str] = set()
         # Deliver-anyway notes when settling gave up (sheets still lagging/changing) for the
         # open workbook; the runner merges these into the run's warnings.
         self.settle_warnings: list[str] = []
@@ -896,6 +906,7 @@ class ExcelRun:
             for name in sheet_names
             if name in self._tabs_without_cells
         }
+        self._pivot_charts = {n for n in self._chart_tab_sources if _is_pivot_chart(_tab(book, n))}
         self.baseline_counts = _count_values_by_sheet(book, self._sheets_to_watch(sheet_names))
         self._pages_without_data = {
             name
@@ -920,15 +931,22 @@ class ExcelRun:
             watched.update(dict.fromkeys(self._chart_tab_sources.get(name, ())))
         return list(watched)
 
-    def broken_chart_warnings(self, kept: list[str]) -> list[str]:
-        """One warning per included chart tab whose data isn't in a file with only the ``kept``
+    def broken_chart_warnings(
+        self, charts: list[str], kept: list[str], file: Literal["emailed", "saved"]
+    ) -> list[str]:
+        """One warning per tab in ``charts`` whose data isn't in a file with only the ``kept``
         tabs: Excel shows a wrong chart there (a single bar), not the last values."""
+        advice = {
+            "emailed": "tick that sheet too, with Hide in Excel (recipients can unhide it), or "
+            "send the chart as PDF only",
+            "saved": "set Sheets not used to Keep them, hidden (PDFs are not affected)",
+        }[file]
         return [
-            f"chart tab {name!r} reads from sheet {source!r}, which is not in the emailed "
-            "Excel file — the chart is broken there; tick that sheet too, with Hide in Excel"
-            for name, sources in self._chart_tab_sources.items()
-            if name in kept
-            for source in sources
+            f"chart tab {name!r} reads from sheet {source!r}, which is not in the {file} "
+            f"Excel file — the chart is broken there; {advice}"
+            for name in charts
+            if name not in self._pivot_charts
+            for source in self._chart_tab_sources.get(name, ())
             if source not in kept
         ]
 
